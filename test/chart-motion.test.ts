@@ -168,7 +168,7 @@ describe('a chart glides to each new reading', () => {
     v.handle.show('env-a')
     const flat = d(v.root, '[data-key="chart:cpu"] .fm-line')
     const ys = (path: string) => (path.match(/-?\d+(\.\d+)?/g) ?? []).map(Number).filter((_, i) => i % 2 === 1)
-    assert.ok(ys(flat).every((y) => y === 70), `it starts on the baseline (${flat.slice(0, 30)})`)
+    assert.ok(ys(flat).every((y) => y === 78), `it starts on the baseline (${flat.slice(0, 30)})`)
     v.step(RISE_MS)
     v.settle()
     assert.ok(Math.min(...ys(d(v.root, '[data-key="chart:cpu"] .fm-line'))) < 20, 'and rises to the readings')

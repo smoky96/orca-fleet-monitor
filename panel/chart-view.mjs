@@ -23,7 +23,7 @@ import { h, ISLAND, s } from './dom.mjs'
 import { t } from './i18n.mjs'
 
 const BOX = Object.freeze({
-  detail: Object.freeze({ w: 300, h: 72, pad: 2 }),
+  detail: Object.freeze({ w: 300, h: 80, pad: 2 }),
   spark: Object.freeze({ w: 100, h: 28, pad: 2 })
 })
 const LEVEL_COLOR = Object.freeze({

@@ -215,16 +215,16 @@ describe('overview density', () => {
     const v = mount(viewOf(readings.map(percent => machine({
       id: String(percent), cpu: { ...machine().cpu, percent }
     }))))
-    const circumference = 2 * Math.PI * 12.5
+    const circumference = 2 * Math.PI * 18
     for (const percent of readings) {
       const cpu = $(v.root, `[data-id="${percent}"] [data-metric="cpu"]`)!
       const ring = $(cpu, 'svg.fm-ring')!
       assert.equal(ring.namespaceURI, 'http://www.w3.org/2000/svg')
       assert.equal(ring.getAttribute('aria-hidden'), 'true')
-      assert.equal(ring.getAttribute('viewBox'), '0 0 32 32')
+      assert.equal(ring.getAttribute('viewBox'), '0 0 44 44')
       assert.equal($(cpu, '.fm-ring--empty'), null)
       const track = $(ring, 'circle.fm-ring-track')!
-      assert.equal(track.getAttribute('r'), '12.5')
+      assert.equal(track.getAttribute('r'), '18')
       const value = Math.max(0, Math.min(100, percent))
       assert.equal($(cpu, '.fm-percent')?.textContent, Math.round(value) + '%')
       const arc = $(ring, 'circle.fm-ring-fill')
@@ -232,7 +232,7 @@ describe('overview density', () => {
         assert.equal(arc, null)
       } else {
         assert.equal(arc?.getAttribute('stroke-linecap'), 'round')
-        assert.equal(arc?.getAttribute('transform'), 'rotate(-90 16 16)')
+        assert.equal(arc?.getAttribute('transform'), 'rotate(-90 22 22)')
         assert.equal(arc?.getAttribute('stroke-dasharray'), String(circumference))
         assert.equal(arc?.getAttribute('stroke-dashoffset'), String(circumference * (1 - value / 100)))
       }
