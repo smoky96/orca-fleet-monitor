@@ -599,7 +599,10 @@ body {
   display: grid;
   grid-auto-columns: minmax(0, 1fr);
   grid-auto-flow: column;
-  gap: 10px;
+  gap: 8px;
+  width: 100%;
+  max-width: 300px;
+  margin-inline: auto;
 }
 .fm-compact-metrics .fm-metric {
   align-items: center;
@@ -691,6 +694,39 @@ html.dark .fm-ring-track {
 [data-metric='disk']:is([data-tone='strained'], [data-tone='critical']) .fm-sub {
   font-weight: 500;
   color: var(--fm-tone-text);
+}
+@media (min-width: 450px) {
+  .fm-grid[data-density='compact'] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
+    gap: 10px;
+  }
+  [data-density='compact'] .fm-card {
+    padding: 10px 11px 11px;
+    gap: 8px;
+  }
+  [data-density='compact'] .fm-card-head {
+    gap: 5px;
+  }
+  [data-density='compact'] .fm-card-title {
+    gap: 5px;
+  }
+  [data-density='compact'] .fm-name {
+    font-size: 12px;
+  }
+  [data-density='compact'] .fm-pips {
+    display: none;
+  }
+  [data-density='compact'] .fm-compact-metrics {
+    gap: 4px;
+  }
+  [data-density='compact'] .fm-compact-metrics .fm-sub {
+    font-size: 10px;
+  }
+  [data-density='compact'] .fm-card--offline,
+  [data-density='compact'] .fm-card--waiting {
+    padding: 10px 11px;
+  }
 }
 @media (width < 270px) {
   .fm-ring-wrap,

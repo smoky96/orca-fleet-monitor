@@ -22,7 +22,7 @@ test('overview, detail and high peak label layouts in Chrome', { skip: !chrome &
       '--dump-dom', url + '/test/fixtures/density-layout.html'
     ], { timeout: 60000 })
     const output = stdout.match(/<output>([^<]*)<\/output>/)?.[1]
-    assert.equal(output?.split(' · ')[0], '16 overview, 8 detail layouts and 36 high peaks passed', output ?? 'No layout results')
+    assert.equal(output?.split(' · ')[0], '24 overview, 12 detail layouts and 36 high peaks passed', output ?? 'No layout results')
     t.diagnostic(output)
   } finally {
     server.closeAllConnections()
