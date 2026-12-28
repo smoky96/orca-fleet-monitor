@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../../panel/style.css">
+<main class="fm"></main>
+<script type="module">
+  import { applyHealthContrast } from '../../panel/contrast.mjs'
+  import { setLanguage } from '../../panel/i18n.mjs'
+  import { mountFleetView } from '../../panel/view.mjs'
+  import { sampleActivitySnapshot } from '../../tools/preview/activity-sample.mjs'
+
+  const params = new URLSearchParams(location.search)
+  document.documentElement.classList.add(params.get('theme') || 'light')
+  document.documentElement.lang = setLanguage('zh-CN')
+  applyHealthContrast()
+  const now = Date.now()
+  const sample = sampleActivitySnapshot(now)
+  const machines = sample.machines.filter(m => m.online)
+  while (machines.length < 10) {
+    const id = 'linux-' + machines.length
+    machines.push({
+      id, name: id, kind: 'remote', tier: 'full', online: true, host: { platform: 'linux', cores: 12 },
+      cpu: { percent: 98, source: 'beacon' }, health: { level: 'critical', cpu: 'critical', memory: 'ok' },
+      memory: { percent: 100 * 223 / 1007, used: 223 * 2 ** 30, total: 1007 * 2 ** 30, reliable: true },
+      system: { disk: { totalBytes: 269e9, usedBytes: 263e9 } }
+    })
+  }
+  const view = { ...sample, ready: true, machines, showDisk: true }
+  let listener
+  const binding = {
+    current: () => view,
+    subscribe(fn) {
+      listener = fn
+      fn(view)
+      return () => {}
+    }
+  }
+  mountFleetView(document.querySelector('main'), { binding, now: () => now })
+  window.updateFleet = ({ showDisk = true, offline = 0 }) => listener({
+    ...view, showDisk,
+    machines: machines.map((m, i) => i < machines.length - offline ? m : { ...m, online: false, status: 'offline' })
+  })
+</script>

@@ -145,6 +145,7 @@ describe('overview density', () => {
     assert.equal(grid.dataset.density, 'detailed')
     assert.equal(button.getAttribute('aria-label'), 'Compact view')
     assert.equal($(cards[1]!, '.fm-tag')?.textContent, 'Basic')
+    assert.equal($(grid, '.fm-ring'), null)
     assert.equal(grid.querySelectorAll('svg.fm-spark').length, 4)
     assert.equal(v.document.activeElement, button)
     button.click()
@@ -209,7 +210,36 @@ describe('overview density', () => {
     assert.equal(mem[2]!.getAttribute('title'), 'Memory · 162.4 / 1007.1 GB')
   })
 
-  test('compact has an empty track for an unknown CPU estimate and a single row while connecting', () => {
+  test('compact rings show the unrounded reading, with no round cap at zero and a full circle at 100%', () => {
+    const readings = [-1, 0, 1, 3, 43.75, 100, 101]
+    const v = mount(viewOf(readings.map(percent => machine({
+      id: String(percent), cpu: { ...machine().cpu, percent }
+    }))))
+    const circumference = 2 * Math.PI * 12.5
+    for (const percent of readings) {
+      const cpu = $(v.root, `[data-id="${percent}"] [data-metric="cpu"]`)!
+      const ring = $(cpu, 'svg.fm-ring')!
+      assert.equal(ring.namespaceURI, 'http://www.w3.org/2000/svg')
+      assert.equal(ring.getAttribute('aria-hidden'), 'true')
+      assert.equal(ring.getAttribute('viewBox'), '0 0 32 32')
+      assert.equal($(cpu, '.fm-ring--empty'), null)
+      const track = $(ring, 'circle.fm-ring-track')!
+      assert.equal(track.getAttribute('r'), '12.5')
+      const value = Math.max(0, Math.min(100, percent))
+      assert.equal($(cpu, '.fm-percent')?.textContent, Math.round(value) + '%')
+      const arc = $(ring, 'circle.fm-ring-fill')
+      if (value === 0) {
+        assert.equal(arc, null)
+      } else {
+        assert.equal(arc?.getAttribute('stroke-linecap'), 'round')
+        assert.equal(arc?.getAttribute('transform'), 'rotate(-90 16 16)')
+        assert.equal(arc?.getAttribute('stroke-dasharray'), String(circumference))
+        assert.equal(arc?.getAttribute('stroke-dashoffset'), String(circumference * (1 - value / 100)))
+      }
+    }
+  })
+
+  test('compact has an empty ring for an unknown CPU estimate and a single row while connecting', () => {
     const v = mount(viewOf([
       basic({ cpu: { source: 'load', percent: null, perCore: null, groups: null } }),
       basic({ id: 'before-diagnostics', cpu: { source: null, percent: null, perCore: null, groups: null } }),
@@ -217,7 +247,8 @@ describe('overview density', () => {
     ]))
     const cpu = $(v.root, '[data-metric="cpu"]')!
     assert.equal($(cpu, '.fm-percent')?.textContent, '–')
-    assert.equal($(cpu, '.fm-track')?.childNodes.length, 0)
+    assert.ok($(cpu, '.fm-ring--empty .fm-ring-track'))
+    assert.equal($(cpu, '.fm-ring-fill'), null)
     assert.match($(cpu, '.fm-sub')!.textContent, /no estimate/i)
     assert.equal($(v.root, '[data-id="before-diagnostics"] [data-metric="cpu"] .fm-sub')?.textContent, 'no estimate')
     const waiting = $(v.root, '[data-id="waiting"]')!

@@ -579,13 +579,17 @@ body {
   grid-auto-flow: column;
   gap: 10px;
 }
-.fm-compact-metrics .fm-metric { gap: 3px; }
+.fm-compact-metrics .fm-metric { gap: 2px; }
 .fm-metric-top {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 2px;
-  line-height: 17px;
+  align-items: center;
+  gap: 6px;
+}
+.fm-metric-reading {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 13px;
 }
 .fm-metric-top .fm-metric-label,
 .fm-compact-metrics .fm-sub {
@@ -595,33 +599,37 @@ body {
 }
 .fm-compact-metrics .fm-pressure { margin-left: 2px; }
 .fm-percent {
-  flex: none;
   font-size: 14px;
+  line-height: 16px;
   font-variant-numeric: tabular-nums;
   color: var(--fm-tone-text, var(--fm-muted-fg));
 }
 [data-tone='ok'] .fm-percent { color: var(--fm-health-ok); }
 .fm-percent:has(.fm-num:not([data-num])) { color: var(--fm-muted-fg); }
-.fm-track {
+.fm-ring {
   display: block;
-  overflow: hidden;
-  height: 4px;
-  background: var(--fm-muted);
-  border-radius: 2px;
+  flex: none;
+  width: 28px;
+  height: 28px;
 }
-.fm-track > span { display: block; height: 100%; background: var(--fm-tone); border-radius: inherit; }
+.fm-ring-track { stroke: var(--fm-muted); }
+.fm-ring--empty .fm-ring-track { stroke: var(--fm-border); stroke-dasharray: 2 3; }
+.fm-ring-fill {
+  stroke: var(--fm-tone);
+  transition: stroke-dashoffset 260ms ease, stroke 260ms ease;
+}
 .fm-compact-metrics .fm-sub { font-size: 10.5px; line-height: 14px; }
 [data-metric='disk']:is([data-tone='strained'], [data-tone='critical']) .fm-sub { color: var(--fm-tone-text); }
 @media (width < 270px) {
+  .fm-ring { width: 24px; height: 24px; }
   .fm-compact-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: row; gap: 4px 8px; }
   .fm-compact-metrics [data-metric='disk'] {
     grid-column: 1 / -1;
     display: grid;
-    grid-template-columns: auto minmax(12px, 1fr) minmax(0, auto);
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 5px;
   }
-  [data-metric='disk'] .fm-metric-top { gap: 4px; }
 }
 /* A long figure (a huge machine's memory, say) is cut short rather than push the panel sideways. */
 .fm-metric-row .fm-sub,
@@ -2186,6 +2194,7 @@ body {
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .fm-ring-fill,
   .fm-spark,
   .fm-plot svg,
   .fm-core-fill,

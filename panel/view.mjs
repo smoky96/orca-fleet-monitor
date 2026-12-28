@@ -400,12 +400,25 @@ function compactMemory(mem) {
   return (used.at(-1) === total.at(-1) ? used.slice(0, -1) : used) + '/' + total
 }
 
+const RING_CIRCLE = { cx: 16, cy: 16, r: 12.5, fill: 'none', 'stroke-width': 3.75 }
+const RING_LENGTH = 2 * Math.PI * RING_CIRCLE.r
+
+function ringGauge(value) {
+  return s('svg', { class: ['fm-ring', value === null && 'fm-ring--empty'], viewBox: '0 0 32 32', 'aria-hidden': 'true' },
+    s('circle', { class: 'fm-ring-track', ...RING_CIRCLE }),
+    value > 0 ? s('circle', {
+      class: 'fm-ring-fill', ...RING_CIRCLE, 'stroke-linecap': 'round', transform: 'rotate(-90 16 16)',
+      'stroke-dasharray': RING_LENGTH, 'stroke-dashoffset': RING_LENGTH * (1 - Math.min(value, 100) / 100)
+    }) : null)
+}
+
 function compactMetric(key, label, value, sub, title, tone, marker = null) {
   const number = pct(value)
   return h('span', { class: 'fm-metric', 'data-metric': key, data: { tone }, title },
-    h('span', { class: 'fm-metric-top' }, h('span', { class: 'fm-metric-label' }, label, marker),
-      h('strong', { class: 'fm-percent' }, h('span', { class: 'fm-num', 'data-num': value === null ? null : number }, number), value === null ? null : '%')),
-    h('span', { class: 'fm-track', 'aria-hidden': 'true' }, value === null ? null : h('span', { style: { width: value + '%' } })),
+    h('span', { class: 'fm-metric-top' }, ringGauge(value),
+      h('span', { class: 'fm-metric-reading' },
+        h('span', { class: 'fm-metric-label' }, label, marker),
+        h('strong', { class: 'fm-percent' }, h('span', { class: 'fm-num', 'data-num': value === null ? null : number }, number), value === null ? null : '%'))),
     h('span', { class: 'fm-sub' }, sub))
 }
 

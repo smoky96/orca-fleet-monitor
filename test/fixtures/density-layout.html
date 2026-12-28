@@ -3,6 +3,7 @@
 <title>Fleet Monitor layout tests</title>
 <output>Waiting for the preview</output>
 <script type="module">
+  import { applyColors } from '../../panel/colors.mjs'
   const output = document.querySelector('output')
   const frame = document.createElement('iframe')
   frame.style.height = '850px'
@@ -32,6 +33,28 @@
   function overlaps(a, b) {
     return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
   }
+  function checkRingLayout(metric, width) {
+    const narrowDisk = width === 220 && metric.dataset.metric === 'disk'
+    const bounds = metric.getBoundingClientRect()
+    const ring = metric.querySelector('svg.fm-ring').getBoundingClientRect()
+    const label = metric.querySelector('.fm-metric-label').getBoundingClientRect()
+    const percent = metric.querySelector('.fm-percent')
+    const number = percent.getBoundingClientRect()
+    const sub = metric.querySelector('.fm-sub')
+    const caption = sub.getBoundingClientRect()
+    const size = width === 220 ? 24 : 28
+    check(ring.width === size && ring.height === size && inside(ring, bounds), 'ring size or position')
+    check(inside(label, bounds) && inside(number, bounds) && ring.right + 6 === label.left && number.top >= label.bottom, 'label or percentage misplaced')
+    check(percent.scrollWidth <= percent.clientWidth && sub.scrollWidth <= sub.clientWidth, 'clipped ' + metric.textContent)
+    check(narrowDisk ? caption.left >= number.right : caption.top >= number.bottom && caption.width === bounds.width, 'caption placement')
+  }
+  function visibleCards(doc) {
+    const top = doc.querySelector('.fm-top').getBoundingClientRect().bottom
+    return [...doc.querySelectorAll('.fm-card')].filter(card => {
+      const rect = card.getBoundingClientRect()
+      return rect.top >= top && rect.bottom <= frame.contentWindow.innerHeight
+    }).length
+  }
   function checkPeak(section, position, expectedText) {
     const label = section.querySelector('.fm-peak-label')
     const rect = label.getBoundingClientRect()
@@ -56,8 +79,9 @@
   try {
     let overviews = 0
     let details = 0
+    const measurements = []
     for (const theme of ['light', 'dark']) {
-      const doc = await loadFrame('/tools/preview/activity-frame.html?lang=zh-CN&theme=' + theme)
+      const doc = await loadFrame('/test/fixtures/density-frame.html?theme=' + theme)
       for (const width of [220, 320, 360, 700]) {
         frame.style.width = width + 'px'
         const grid = doc.querySelector('.fm-grid')
@@ -68,10 +92,12 @@
           checkBounds(doc, width)
           check(frame.contentWindow.getComputedStyle(grid).gridTemplateColumns.split(' ').length === (width === 700 ? 2 : 1), 'card columns')
           const cards = grid.querySelectorAll('.fm-card:not(.fm-card--offline)')
-          check(cards.length === 4, 'online cards')
+          check(cards.length === 10, 'online cards')
           for (const card of cards) {
             if (density === 'compact') {
-              const [cpu, memory, disk] = [...card.querySelectorAll('[data-metric]')].map(el => el.getBoundingClientRect())
+              const metrics = [...card.querySelectorAll('[data-metric]')]
+              for (const metric of metrics) checkRingLayout(metric, width)
+              const [cpu, memory, disk] = metrics.map(el => el.getBoundingClientRect())
               check(cpu && memory && disk, 'missing metric')
               check(cpu.y === memory.y && Math.abs(cpu.width - memory.width) < 1, 'CPU and memory columns')
               check(width < 270 ? disk.y > cpu.y && disk.width > 1.9 * cpu.width : disk.y === cpu.y && Math.abs(disk.width - cpu.width) < 1, 'disk placement')
@@ -79,6 +105,16 @@
             } else {
               check(card.querySelectorAll('.fm-spark').length === 2 && card.querySelector('.fm-disk-strip'), 'detailed metrics')
             }
+          }
+          if (density === 'compact' && width === 320) {
+            const memory = grid.querySelectorAll('[data-metric="memory"] .fm-sub')
+            check([...memory].some(sub => sub.textContent === '223/1007G'), 'long memory caption missing')
+          }
+          if (density === 'compact' && width === 360) {
+            const count = visibleCards(doc)
+            check(count >= 9, 'only ' + count + ' complete online cards')
+            const heights = Array.from(cards, card => card.offsetHeight)
+            measurements.push(theme + ' ' + Math.min(...heights) + '–' + Math.max(...heights) + 'px, ' + count + '/10 online')
           }
           overviews++
         }
@@ -97,6 +133,32 @@
         }
         details++
         doc.querySelector('[data-action="back"]').click()
+      }
+      current = theme + ' compact mixed fleet'
+      frame.style.width = '360px'
+      const grid = doc.querySelector('.fm-grid')
+      if (grid.dataset.density !== 'compact') doc.querySelector('[data-action="density"]').click()
+      frame.contentWindow.updateFleet({ offline: 2 })
+      check(visibleCards(doc) === 10 && grid.querySelectorAll('.fm-card--offline').length === 2, 'ten complete cards with eight online')
+      frame.contentWindow.updateFleet({ showDisk: false })
+      const two = grid.querySelector('.fm-compact-metrics')
+      for (const width of [220, 320, 360, 700]) {
+        frame.style.width = width + 'px'
+        const [cpu, memory] = [...two.children].map(el => el.getBoundingClientRect())
+        check(two.children.length === 2 && cpu.y === memory.y && Math.abs(cpu.width - memory.width) < 1, 'disk setting at ' + width)
+      }
+
+      const colors = { ok: 'navy', busy: 'orange', strained: 'purple', critical: 'red' }
+      applyColors(colors, doc)
+      const expected = doc.createElement('span')
+      doc.body.append(expected)
+      const style = el => frame.contentWindow.getComputedStyle(el)
+      for (const level of Object.keys(colors)) {
+        const metric = grid.querySelector('[data-tone="' + level + '"]')
+        const arc = style(metric.querySelector('.fm-ring-fill'))
+        expected.style.color = colors[level]
+        check(arc.stroke === style(expected).color && style(metric.querySelector('.fm-percent')).color === arc.stroke, level + ' custom health colour')
+        check(arc.transitionProperty === 'none', 'reduced motion')
       }
     }
     let peaks = 0
@@ -142,7 +204,7 @@
         }
       }
     }
-    output.textContent = overviews + ' overview, ' + details + ' detail layouts and ' + peaks + ' high peaks passed'
+    output.textContent = overviews + ' overview, ' + details + ' detail layouts and ' + peaks + ' high peaks passed · ' + measurements.join(' · ')
   } catch (error) {
     output.textContent = error.message
   }

@@ -1025,7 +1025,7 @@ describe('disk space on Overview and Activity', () => {
     assert.equal(text($(disk, '.fm-percent')), '73%')
     assert.equal(text($(disk, '.fm-sub')), '8G free')
     assert.equal(disk.getAttribute('title'), '/work: 8 GB free of 30 GB · 73% used')
-    assert.equal($(disk, '.fm-track span')?.style.getPropertyValue('width'), (100 * (22 / 30)) + '%')
+    assert.equal($(disk, '.fm-ring-fill')?.getAttribute('stroke-dashoffset'), String(2 * Math.PI * 12.5 * (1 - 22 / 30)))
     $(v.root, '[data-action="density"]')!.click()
     assert.equal($(card, '.fm-disk-strip')?.getAttribute('data-tone'), 'critical')
     v.handle.show(box.id)
@@ -1040,7 +1040,8 @@ describe('disk space on Overview and Activity', () => {
     const disk = $(basic.root, '[data-metric="disk"]')!
     assert.equal(text($(disk, '.fm-percent')), '–')
     assert.equal(text($(disk, '.fm-sub')), 'Not reported')
-    assert.equal($(disk, '.fm-track')?.childNodes.length, 0)
+    assert.ok($(disk, '.fm-ring--empty .fm-ring-track'))
+    assert.equal($(disk, '.fm-ring-fill'), null)
     $(basic.root, '[data-action="density"]')!.click()
     assert.match(text(basic.root), /Disk — not reported/)
     const off = basic

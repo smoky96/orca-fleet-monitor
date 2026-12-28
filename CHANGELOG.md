@@ -4,7 +4,7 @@ Each release's notes. Releases before 1.4.0 have theirs on the [releases page](h
 
 ## Unreleased
 
-- Overview opens in compact view. Each online machine shows CPU, memory and optional disk usage together, with available space for its tightest volume. Hover over disk usage to see the volume name. The button beside **+** switches to the 30-minute trends and remembers the choice on this computer.
+- Overview opens in compact view. Each online machine shows a ring and percentage for CPU, memory and optional disk usage, with available space for its tightest volume. A dashed ring marks a missing reading. Hover over disk usage to see the volume name. The button beside **+** switches to the 30-minute trends and remembers the choice on this computer.
 - Machine details use shorter interactive charts and two columns for memory and system facts in panels at least 300 px wide.
 - Peak labels stay inside CPU, memory and disk charts, clear of the axis labels and thresholds.
 
