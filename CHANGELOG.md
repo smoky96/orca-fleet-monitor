@@ -2,6 +2,11 @@
 
 Each release's notes. Releases before 1.4.0 have theirs on the [releases page](https://github.com/mswdev/orca-fleet-monitor/releases).
 
+## Unreleased
+
+- Overview opens in compact view. Each online machine shows CPU, memory and optional disk usage together, with available space for its tightest volume. The button beside **+** switches to the 30-minute trends and remembers the choice on this computer.
+- Machine details use shorter interactive charts and two columns for memory and system facts in panels at least 300 px wide.
+
 ## 1.7.0
 
 - Overview shows the tightest volume, available space and a 30-minute usage chart. The detail and Activity views show each volume’s free space and health colour.

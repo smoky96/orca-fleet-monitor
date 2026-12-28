@@ -3,6 +3,10 @@ export default {
   id: 'fr',
   name: 'Français',
   strings: {
+    'view.density.compact': 'Vue compacte',
+    'view.density.detailed': 'Vue détaillée',
+    'disk.freeShort': '{free} libres',
+    'disk.unreportedShort': 'Non renseigné',
     // --- shared ---------------------------------------------------------------------------------
     'punct.semicolon': ' ; ',
     'punct.comma': ', ',

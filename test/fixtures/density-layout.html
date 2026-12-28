@@ -1,0 +1,75 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Fleet Monitor layout tests</title>
+<output>Waiting for the preview</output>
+<script type="module">
+  const output = document.querySelector('output')
+  const frame = document.createElement('iframe')
+  frame.style.height = '850px'
+  document.body.append(frame)
+  let current = ''
+  function check(condition, detail) {
+    if (!condition) throw Error(current + ' · ' + detail)
+  }
+  function checkBounds(doc, width) {
+    check(doc.documentElement.scrollWidth === width, 'page overflow')
+    for (const el of doc.querySelectorAll('main *')) {
+      const r = el.getBoundingClientRect()
+      if (!r.width || !r.height || el.closest('svg, .fm-sr')) continue
+      check(r.left >= -1 && r.right <= width + 1, 'overflow in ' + el.className)
+    }
+  }
+  try {
+    let overviews = 0
+    let details = 0
+    for (const theme of ['light', 'dark']) {
+      const loaded = new Promise(resolve => { frame.onload = resolve })
+      frame.src = '/tools/preview/activity-frame.html?lang=zh-CN&theme=' + theme
+      await loaded
+      const doc = frame.contentDocument
+      for (const width of [220, 320, 360, 700]) {
+        frame.style.width = width + 'px'
+        const grid = doc.querySelector('.fm-grid')
+        for (const density of ['compact', 'detailed']) {
+          current = [theme, width, density].join(' ')
+          if (grid.dataset.density !== density) doc.querySelector('[data-action="density"]').click()
+          check(grid.dataset.density === density, 'density switch')
+          checkBounds(doc, width)
+          check(frame.contentWindow.getComputedStyle(grid).gridTemplateColumns.split(' ').length === (width === 700 ? 2 : 1), 'card columns')
+          const cards = grid.querySelectorAll('.fm-card:not(.fm-card--offline)')
+          check(cards.length === 4, 'online cards')
+          for (const card of cards) {
+            if (density === 'compact') {
+              const [cpu, memory, disk] = [...card.querySelectorAll('[data-metric]')].map(el => el.getBoundingClientRect())
+              check(cpu && memory && disk, 'missing metric')
+              check(cpu.y === memory.y && Math.abs(cpu.width - memory.width) < 1, 'CPU and memory columns')
+              check(width < 270 ? disk.y > cpu.y && disk.width > 1.9 * cpu.width : disk.y === cpu.y && Math.abs(disk.width - cpu.width) < 1, 'disk placement')
+              check(width !== 360 || card.offsetHeight <= 86, 'compact card height')
+            } else {
+              check(card.querySelectorAll('.fm-spark').length === 2 && card.querySelector('.fm-disk-strip'), 'detailed metrics')
+            }
+          }
+          overviews++
+        }
+        current = [theme, width, 'detail'].join(' ')
+        doc.querySelector('[data-id="mbp"]').click()
+        checkBounds(doc, width)
+        for (const selector of ['.fm-mem-facts', '.fm-system-facts']) {
+          const [first, second] = doc.querySelector(selector).children
+          check((first.offsetTop === second.offsetTop) === (width >= 300), selector + ' columns')
+        }
+        for (const key of ['cpu', 'memory', 'disk']) {
+          const section = doc.querySelector('[data-key="' + key + '"]')
+          check(section?.querySelector('.fm-plot')?.offsetHeight === 72, key + ' chart height')
+          const labels = [...section.querySelectorAll('.fm-band-label')].map(el => el.getBoundingClientRect()).sort((a, b) => a.top - b.top)
+          check(labels.every((r, i) => !i || r.top >= labels[i-1].bottom), key + ' threshold labels overlap')
+        }
+        details++
+        doc.querySelector('[data-action="back"]').click()
+      }
+    }
+    output.textContent = overviews + ' overview and ' + details + ' detail layouts passed'
+  } catch (error) {
+    output.textContent = current + ' ' + error.message
+  }
+</script>

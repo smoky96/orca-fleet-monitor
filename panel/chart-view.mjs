@@ -23,7 +23,7 @@ import { h, ISLAND, s } from './dom.mjs'
 import { t } from './i18n.mjs'
 
 const BOX = Object.freeze({
-  detail: Object.freeze({ w: 300, h: 96, pad: 2 }),
+  detail: Object.freeze({ w: 300, h: 72, pad: 2 }),
   spark: Object.freeze({ w: 100, h: 28, pad: 2 })
 })
 const LEVEL_COLOR = Object.freeze({
@@ -239,15 +239,19 @@ export function createCharts({ frame = null, clock = () => Date.now(), motion = 
     if (st.nodes.bands) {
       st.nodes.bands.textContent = ''
       const levels = [...(rule ?? [])].sort((a, b) => a.at - b.at)
+      // Keep the 9px threshold figures legible even when two custom thresholds coincide.
+      let previous = height + 5
       levels.forEach((r, i) => {
         const upper = i + 1 < levels.length ? levels[i + 1].at : 100
         const top = yOf(upper, height, pad)
         const bottom = yOf(r.at, height, pad)
+        const labelY = Math.max(5 + (levels.length - i - 1) * 10, Math.min(previous - 10, bottom))
+        previous = labelY
         st.nodes.bands.append(
           h(
             'div',
             { class: 'fm-band', data: { level: r.level }, style: { top: pctOf(top, height), height: pctOf(bottom - top, height) } },
-            h('span', { class: 'fm-band-label' }, String(Math.round(r.at)))
+            h('span', { class: 'fm-band-label', style: { top: (labelY - top) + 'px' } }, String(Math.round(r.at)))
           )
         )
       })

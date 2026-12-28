@@ -923,8 +923,10 @@ describe('the memory line (Overview)', () => {
     assert.equal(text(line), 'python3.12 is using 28.4 GB, more than any other process.')
     assert.deepEqual($$(line, 'strong').map(text), ['python3.12', '28.4 GB'])
     assert.equal($(line, 'button'), null)
-    const reading = $(v.root, '[data-key="memory"] .fm-reading')!
-    assert.ok(reading.parentNode!.childNodes.indexOf(line) === reading.parentNode!.childNodes.indexOf(reading) + 1, 'right under the reading')
+    const head = $(v.root, '[data-key="memory"] .fm-chart-head')!
+    assert.ok($(head, '.fm-reading'))
+    const section = head.parentNode!.childNodes
+    assert.equal(section.indexOf(line), section.indexOf(head) + 1, 'right under the reading')
   })
 
   test('a figure a minute old or more is spoken of in the past, with its age; under a minute, in the present', () => {
@@ -1018,6 +1020,12 @@ describe('disk space on Overview and Activity', () => {
     const v = mount(viewOf([box]))
     const card = $(v.root, '[data-action="open"]')!
     assert.match(card.getAttribute('aria-label') ?? '', /Disk · \/work: 8 GB free of 30 GB/)
+    const disk = $(card, '[data-metric="disk"]')!
+    assert.equal(disk.getAttribute('data-tone'), 'critical')
+    assert.equal(text($(disk, '.fm-percent')), '73%')
+    assert.equal(text($(disk, '.fm-sub')), '8G free · /work')
+    assert.equal($(disk, '.fm-track span')?.style.getPropertyValue('width'), (100 * (22 / 30)) + '%')
+    $(v.root, '[data-action="density"]')!.click()
     assert.equal($(card, '.fm-disk-strip')?.getAttribute('data-tone'), 'critical')
     v.handle.show(box.id)
     const section = $(v.root, '[data-key="disk"]')!
@@ -1028,6 +1036,11 @@ describe('disk space on Overview and Activity', () => {
   })
   test('missing disk is reported on a card, and showDisk off preserves Activity with custom thresholds', async () => {
     const basic = mount(viewOf([basicMac()]))
+    const disk = $(basic.root, '[data-metric="disk"]')!
+    assert.equal(text($(disk, '.fm-percent')), '–')
+    assert.equal(text($(disk, '.fm-sub')), 'Not reported')
+    assert.equal($(disk, '.fm-track')?.childNodes.length, 0)
+    $(basic.root, '[data-action="density"]')!.click()
     assert.match(text(basic.root), /Disk — not reported/)
     const off = basic
     off.push(
@@ -1040,6 +1053,8 @@ describe('disk space on Overview and Activity', () => {
       })
     )
     assert.equal($(off.root, '.fm-disk-strip'), null)
+    $(off.root, '[data-action="density"]')!.click()
+    assert.equal(off.root.querySelectorAll('[data-metric]').length, 2)
     off.handle.show('local')
     assert.equal($(off.root, '[data-key="disk"]'), null)
     await activity(off, 'local')

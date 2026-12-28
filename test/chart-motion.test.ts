@@ -162,12 +162,13 @@ describe('a chart glides to each new reading', () => {
 
   test('a detail chart rises from its baseline when it opens; a sparkline is drawn at once', () => {
     const v = mount(viewOf([local(), machine()]))
+    $(v.root, '[data-action="density"]')!.click()
     const spark = d(v.root, '[data-id="env-a"] .fm-spark .fm-line')
     assert.ok(spark.length > 20, 'the card sparkline is drawn at once')
     v.handle.show('env-a')
     const flat = d(v.root, '[data-key="chart:cpu"] .fm-line')
     const ys = (path: string) => (path.match(/-?\d+(\.\d+)?/g) ?? []).map(Number).filter((_, i) => i % 2 === 1)
-    assert.ok(ys(flat).every((y) => y === 94), `it starts on the baseline (${flat.slice(0, 30)})`)
+    assert.ok(ys(flat).every((y) => y === 70), `it starts on the baseline (${flat.slice(0, 30)})`)
     v.step(RISE_MS)
     v.settle()
     assert.ok(Math.min(...ys(d(v.root, '[data-key="chart:cpu"] .fm-line'))) < 20, 'and rises to the readings')
@@ -255,6 +256,7 @@ describe('what the review found', () => {
     const none = { t: [], cpu: [], mem: [] }
     const fleet = () => viewOf([{ ...local(), history: none }, machine({ history: none })])
     const v = mount(fleet())
+    $(v.root, '[data-action="density"]')!.click()
     v.settle()
     v.push(fleet(), NOW + 5_000)
     assert.equal(v.frames.length, 0, 'no frame is asked for to redraw nothing')
@@ -264,6 +266,7 @@ describe('what the review found', () => {
     const t = [NOW - 120_000, NOW - 60_000, NOW - 1_000]
     const estimated = machine({ tier: 'basic', cpu: { percent: 98, source: 'load', perCore: null, groups: null }, history: { t, cpu: [98, 98, 98], mem: [40, 40, 40], ce: [1, 1, 1] } })
     const v = mount(viewOf([local(), estimated]))
+    $(v.root, '[data-action="density"]')!.click()
     v.settle()
     const measured = machine({ cpu: { percent: 10, source: 'beacon', perCore: [10], groups: null }, history: { t: [...t, NOW + 4_000], cpu: [98, 98, 98, 10], mem: [40, 40, 40, 40], ce: [1, 1, 1, null] } })
     v.push(viewOf([local(), measured], { seq: 2 }), NOW + 5_000)

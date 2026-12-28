@@ -3,6 +3,10 @@ export default {
   id: 'ja',
   name: '日本語',
   strings: {
+    'view.density.compact': 'コンパクト表示',
+    'view.density.detailed': '詳細表示',
+    'disk.freeShort': '空き {free}',
+    'disk.unreportedShort': '未報告',
     // --- shared ---------------------------------------------------------------------------------
     'punct.semicolon': '；',
     'punct.comma': '、',

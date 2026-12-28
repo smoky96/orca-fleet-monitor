@@ -78,6 +78,8 @@ afterEach(() => {
 /** Mounts the view on a binding that always answers `view`; timers run only when told to. */
 function mount(view: FleetView, openExternal: ((url: string) => unknown) | null = null, star: (() => Promise<boolean>) | null = null) {
   const timers: (() => void)[] = []
+  let clock = NOW
+  let tick = () => {}
   const retries: string[] = []
   const binding = {
     ...(star ? { star } : {}),
@@ -97,8 +99,11 @@ function mount(view: FleetView, openExternal: ((url: string) => unknown) | null 
   }
   const handle = mountFleetView(dom.root as unknown as HTMLElement, {
     binding,
-    now: () => NOW,
-    setInterval: () => 0,
+    now: () => clock,
+    setInterval: (callback) => {
+      tick = callback
+      return 0
+    },
     clearInterval: () => {},
     setTimeout: ((fn: () => void) => {
       timers.push(fn)
@@ -109,12 +114,119 @@ function mount(view: FleetView, openExternal: ((url: string) => unknown) | null 
   const runTimers = () => {
     for (const fn of timers.splice(0)) fn()
   }
-  return { handle, root: dom.root, document: dom.document as FakeDocument, runTimers, retries }
+  return { handle, root: dom.root, document: dom.document as FakeDocument, runTimers, retries,
+    advance(ms: number) {
+      clock += ms
+      tick()
+    }
+  }
 }
 
 const $ = (root: FakeElement, selector: string): FakeElement | null => root.querySelector(selector)
 const text = (root: FakeElement): string => texts(root).join('')
 const settle = () => new Promise((resolve) => setImmediate(resolve))
+
+describe('overview density', () => {
+  test('compact is the default and switching in either direction keeps focus and card order', () => {
+    const v = mount(viewOf([local(), basic()]))
+    const grid = $(v.root, '.fm-grid')!
+    const button = $(v.root, '[data-action="density"]')!
+    const cards = grid.querySelectorAll('.fm-card')
+    assert.equal(grid.dataset.density, 'compact')
+    assert.equal(button.getAttribute('title'), 'Detailed view')
+    assert.equal(button.getAttribute('aria-label'), 'Detailed view')
+    assert.ok($(cards[0]!, '.fm-tag'), 'local tag')
+    assert.equal($(cards[1]!, '.fm-tag'), null)
+    assert.match(cards[1]!.getAttribute('aria-label')!, /Basic/i)
+    assert.equal($(cards[1]!, '[data-metric="cpu"] .fm-sub')?.textContent, 'estimate')
+    assert.equal($(grid, '.fm-spark'), null)
+    button.focus()
+    button.click()
+    assert.equal(grid.dataset.density, 'detailed')
+    assert.equal(button.getAttribute('aria-label'), 'Compact view')
+    assert.equal($(cards[1]!, '.fm-tag')?.textContent, 'Basic')
+    assert.equal(grid.querySelectorAll('svg.fm-spark').length, 4)
+    assert.equal(v.document.activeElement, button)
+    button.click()
+    assert.equal(grid.dataset.density, 'compact')
+    assert.deepEqual(grid.querySelectorAll('.fm-card').map((card, i) => card === cards[i]), [true, true])
+  })
+
+  test('restores the last chosen density on opening and ignores an unknown saved value', () => {
+    const store = new Map([['fleet-monitor.density', 'unknown'], ['fleet-monitor.order', '["env-a","local"]']])
+    const storage = { getItem: (key: string) => store.get(key), setItem: (key: string, value: string) => store.set(key, value) }
+    Object.defineProperty(window, 'localStorage', { value: storage })
+    const snapshot = viewOf([local(), machine()])
+    const first = mount(snapshot)
+    assert.equal($(first.root, '.fm-grid')?.dataset.density, 'compact')
+    $(first.root, '[data-action="density"]')!.click()
+    assert.equal(store.get('fleet-monitor.density'), 'detailed')
+    assert.equal(store.get('fleet-monitor.order'), '["env-a","local"]')
+    first.handle.dispose()
+    dom.restore()
+    dom = installFakeDom()
+    Object.defineProperty(window, 'localStorage', { value: storage })
+    const again = mount(snapshot)
+    assert.equal($(again.root, '.fm-grid')?.dataset.density, 'detailed')
+    assert.equal($(again.root, '.fm-card')?.dataset.id, 'env-a')
+    $(again.root, '[data-action="density"]')!.click()
+    assert.equal(store.get('fleet-monitor.density'), 'compact')
+  })
+
+  test('an opaque frame can switch views and keep its choice across redraws', () => {
+    Object.defineProperty(window, 'localStorage', { get() { throw new Error('Storage is blocked') } })
+    const v = mount(viewOf([machine()]))
+    $(v.root, '[data-action="density"]')!.click()
+    v.handle.redraw()
+    assert.equal($(v.root, '.fm-grid')?.dataset.density, 'detailed')
+  })
+
+  test('fresh ages stay in the accessible name and tooltip, appearing on screen only after 30 seconds or a read error', () => {
+    const at = NOW - 29_000
+    const history = { t: [at], cpu: [40], mem: [25] }
+    const v = mount(viewOf([machine({ history }), machine({ id: 'error', history, error: 'Read failed' })]))
+    const card = $(v.root, '[data-id="env-a"]')!
+    const ago = $(card, '.fm-card-ago')!
+    const time = new Date(at).toLocaleString('en')
+    assert.ok(card.getAttribute('aria-label')?.includes(time) && card.getAttribute('title')?.includes(time))
+    assert.ok(ago.hasAttribute('hidden'))
+    assert.equal($(v.root, '[data-id="error"] .fm-card-ago')?.hasAttribute('hidden'), false)
+    v.advance(1000)
+    assert.ok(ago.hasAttribute('hidden'))
+    v.advance(1000)
+    assert.equal(ago.hasAttribute('hidden'), false)
+    assert.equal(ago.textContent, '31s ago')
+  })
+
+  test('capacities round in binary G and T, with full values available on hover', () => {
+    const capacities = [[27.5, 32], [40, 503.2], [162.4, 1007.1], [1000, 2048], [1536, 2048]]
+    const machines = capacities.map(([used, total], i) => machine({ id: String(i),
+      memory: { ...machine().memory!, used: used! * GIB, total: total! * GIB }
+    }))
+    const v = mount(viewOf(machines))
+    const mem = v.root.querySelectorAll('[data-metric="memory"]')
+    assert.deepEqual(mem.map(m => $(m, '.fm-sub')?.textContent), ['27.5/32G', '40/503G', '162/1007G', '1000G/2T', '1.5/2T'])
+    assert.equal(mem[2]!.getAttribute('title'), 'Memory · 162.4 / 1007.1 GB')
+  })
+
+  test('compact has an empty track for an unknown CPU estimate and a single row while connecting', () => {
+    const v = mount(viewOf([
+      basic({ cpu: { source: 'load', percent: null, perCore: null, groups: null } }),
+      basic({ id: 'before-diagnostics', cpu: { source: null, percent: null, perCore: null, groups: null } }),
+      machine({ id: 'waiting', online: false, status: 'connecting' })
+    ]))
+    const cpu = $(v.root, '[data-metric="cpu"]')!
+    assert.equal($(cpu, '.fm-percent')?.textContent, '–')
+    assert.equal($(cpu, '.fm-track')?.childNodes.length, 0)
+    assert.match($(cpu, '.fm-sub')!.textContent, /no estimate/i)
+    assert.equal($(v.root, '[data-id="before-diagnostics"] [data-metric="cpu"] .fm-sub')?.textContent, 'no estimate')
+    const waiting = $(v.root, '[data-id="waiting"]')!
+    assert.equal(waiting.childNodes.length, 1)
+    assert.match(waiting.getAttribute('aria-label')!, /connecting/)
+    $(v.root, '[data-action="density"]')!.click()
+    assert.ok($(waiting, '.fm-skel'))
+  })
+})
 
 describe('remote text is never parsed as markup', () => {
   test('names, errors, workspaces, chips and CLI errors from other machines are drawn as text', () => {
@@ -235,6 +347,7 @@ describe('a machine', () => {
   test('with one reading so far, neither the sparklines nor the detail charts draw a lone dot', () => {
     const history = { t: [NOW - 1_000], cpu: [40], mem: [25] }
     const v = mount(viewOf([local({ history }), machine({ history })]))
+    $(v.root, '[data-action="density"]')!.click()
     const card = $(v.root, '[data-action="open"][data-id="env-a"]')!
     const sparks = card.querySelectorAll('.fm-spark .fm-line').map((p) => p.getAttribute('d'))
     assert.deepEqual(sparks, ['M0 0', 'M0 0'])
@@ -279,6 +392,7 @@ describe('a machine', () => {
 
   test('an online card says how long ago its newest reading came, in a short form that keeps its width', () => {
     const v = mount(viewOf([local(), machine({ history: { t: [NOW - 62 * 60_000, NOW - 2_000], cpu: [30, 40], mem: [20, 25] } })]))
+    $(v.root, '[data-action="density"]')!.click()
     const card = $(v.root, '[data-action="open"][data-id="env-a"]')!
     const ago = $(card, '.fm-card-ago')!
     assert.equal(ago.textContent, '2s ago')
@@ -298,6 +412,9 @@ describe('a machine', () => {
     const offline = machine({ online: false, status: 'offline', lastSeenAt: NOW + ahead - 61 * 60_000, health: { level: 'unknown', reasons: ['offline'], cpu: null, memory: null } })
     const v = mount(viewOf([local(), offline], { clockOffsetMs: ahead }))
     const card = $(v.root, '[data-action="open"][data-id="env-a"]')!
+    assert.equal($(card, '.fm-state')?.textContent, 'Offline · 1h ago')
+    assert.ok(card.getAttribute('aria-label')?.includes('Last seen 1h 1m ago.'))
+    $(v.root, '[data-action="density"]')!.click()
     assert.equal($(card, '.fm-card-note')?.textContent, 'Last seen 1h 1m ago')
     assert.match(card.getAttribute('aria-label') ?? '', /Last seen 1h 1m ago\./)
   })
@@ -308,6 +425,7 @@ describe('a machine', () => {
     const t = Array.from({ length: 180 }, (_, i) => NOW + ahead - (179 - i) * 10_000)
     const history = { t, cpu: t.map(() => 30), mem: t.map(() => 40) }
     const v = mount(viewOf([local(), machine({ history, lastSeenAt: NOW + ahead })], { clockOffsetMs: ahead }))
+    $(v.root, '[data-action="density"]')!.click()
     const line = $(v.root, '[data-id="env-a"] .fm-spark .fm-line')?.getAttribute('d') ?? ''
     assert.ok((line.match(/[LC]/g) ?? []).length >= 25, `the spark spans the 30 minutes (${line.slice(0, 40)}…)`)
   })
@@ -429,6 +547,11 @@ describe('memory (1.1)', () => {
 
   test('a card with RAM in use: used %, used / total GB, and a quiet pressure marker', () => {
     const v = mount(viewOf([local(), mini()]))
+    const compact = $(v.root, '[data-id="env-mini"] [data-metric="memory"]')!
+    assert.equal($(compact, '.fm-pressure')?.textContent, '!')
+    assert.equal($(compact, '.fm-pressure')?.getAttribute('title'), 'pressure warning')
+    assert.equal($(compact, '.fm-sub')?.textContent, '15.1/16G')
+    $(v.root, '[data-action="density"]')!.click()
     const card = $(v.root, '[data-action="open"][data-id="env-mini"]')!
     const memory = card.querySelectorAll('.fm-metric')[1]!
     assert.equal(text($(memory, '.fm-metric-label')!), 'Memorypressure warning')
@@ -438,11 +561,16 @@ describe('memory (1.1)', () => {
     assert.equal(memory.getAttribute('data-tone'), 'strained')
     assert.match(card.getAttribute('aria-label') ?? '', /RAM 94% used \(15\.1 of 16 GB\), memory pressure warning/)
     const fine = mount(viewOf([local(), mini({ memory: { ...mini().memory!, mac: { ...reading, pressure: 'normal' } } })]))
+    $(fine.root, '[data-action="density"]')!.click()
     assert.equal($(fine.root, '.fm-pressure'), null, 'no marker while pressure is normal')
   })
 
   test("a card with only Orca's reading of a Mac: memory pressure, and nothing called used", () => {
     const v = mount(viewOf([local(), pressureMac()]))
+    const compact = $(v.root, '[data-id="env-b"] [data-metric="memory"]')!
+    assert.equal($(compact, '.fm-metric-label')?.textContent, 'Memory pressure')
+    assert.equal($(compact, '.fm-sub')?.textContent, '32G')
+    $(v.root, '[data-action="density"]')!.click()
     const card = $(v.root, '[data-action="open"][data-id="env-b"]')!
     const memory = card.querySelectorAll('.fm-metric')[1]!
     assert.equal(text($(memory, '.fm-metric-label')!), 'Memory pressure')
@@ -543,6 +671,7 @@ describe('memory (1.1)', () => {
 
   test('Linux and other machines keep their memory figure and its wording', () => {
     const v = mount(viewOf([local(), machine(), basic({ id: 'env-l', name: 'Linux Box' })]))
+    $(v.root, '[data-action="density"]')!.click()
     const card = $(v.root, '[data-action="open"][data-id="env-a"]')!
     const memory = card.querySelectorAll('.fm-metric')[1]!
     assert.deepEqual([text($(memory, '.fm-metric-label')!), text($(memory, '.fm-big')!), text($(memory, '.fm-sub')!)], ['Memory', '25%', '8/32 GB'])
@@ -576,6 +705,7 @@ describe('a machine that stopped answering while its memory was short', () => {
     const stale = machine({ lost: { ...lost, how: 'stale', level: 'strained' }, health: { level: 'strained', reasons: ['readings stopped; last reading: memory pressure warning'], cpu: 'ok', memory: 'ok' } })
     const v = mount(viewOf([local(), stale]))
     const card = $(v.root, '[data-action="open"][data-id="env-a"]')!
+    assert.ok(card.getAttribute('aria-label')?.includes(lost.summary))
     assert.match($(card, '.fm-lost-line')?.textContent ?? '', /^Readings stopped · Last reading 25s ago: memory pressure critical/)
     card.click()
     await settle()
@@ -599,6 +729,11 @@ describe('the version of Orca each machine runs', () => {
 
   test('a card shows it small at its bottom right, its title on hover, and its label says it', () => {
     const v = mount(fleetOf(machine({ orcaVersion: '1.4.287' })))
+    const compact = $(v.root, '[data-id="env-a"]')!
+    assert.equal($(compact, '.fm-card-orca'), null)
+    assert.equal($(compact, '.fm-update-marker'), null)
+    assert.ok(compact.getAttribute('title')?.includes('Orca 1.4.287'))
+    $(v.root, '[data-action="density"]')!.click()
     const card = $(v.root, '[data-action="open"][data-id="env-a"]')!
     const foot = (card.childNodes as FakeElement[]).at(-1)!
     assert.equal(foot.getAttribute('class'), 'fm-card-orca', 'last, below the readings')
@@ -610,6 +745,8 @@ describe('the version of Orca each machine runs', () => {
 
   test('out of date, it is red, and its title and label name the machine that runs the newest', () => {
     const v = mount(fleetOf(machine({ orcaVersion: '1.4.280' })))
+    assert.equal($(v.root, '[data-id="env-a"] .fm-update-marker')?.getAttribute('title'), 'Orca 1.4.280 is out of date: This desk runs 1.4.287')
+    $(v.root, '[data-action="density"]')!.click()
     const card = $(v.root, '[data-action="open"][data-id="env-a"]')!
     const foot = $(card, '.fm-card-orca')!
     assert.equal(foot.getAttribute('class'), 'fm-card-orca fm-card-orca--old')
@@ -624,6 +761,7 @@ describe('the version of Orca each machine runs', () => {
 
   test('none where it is not known, and none on an offline card, whose detail keeps the last known', () => {
     const v = mount(fleetOf(machine({ id: 'env-b', name: 'Quiet' }), machine({ orcaVersion: '1.4.280', online: false, status: 'offline' })))
+    $(v.root, '[data-action="density"]')!.click()
     assert.equal($(v.root, '[data-id="env-b"] .fm-card-orca'), null)
     assert.ok(!/Orca/.test($(v.root, '[data-id="env-b"]')!.getAttribute('aria-label') ?? ''), 'nor in its label')
     assert.equal($(v.root, '[data-id="env-a"] .fm-card-orca'), null)
@@ -655,6 +793,8 @@ describe('Fleet Monitor out of date on a machine', () => {
 
   test('its card carries a small red tag, and its label says why', () => {
     const v = mount(fleetOf('1.3.9'))
+    assert.equal($(v.root, '[data-id="env-a"] .fm-update-marker')?.getAttribute('title'), 'Fleet Monitor 1.3.9 · out of date · 1.4.0 is newest')
+    $(v.root, '[data-action="density"]')!.click()
     const card = $(v.root, '[data-action="open"][data-id="env-a"]')!
     assert.equal(text($(card, '.fm-tag--warn')!), 'Outdated Version')
     const title = ($(card, '.fm-card-title')!.childNodes as FakeElement[]).map((n) => n.getAttribute('class'))

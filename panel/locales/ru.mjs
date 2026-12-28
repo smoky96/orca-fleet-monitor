@@ -3,6 +3,10 @@ export default {
   id: 'ru',
   name: 'Русский',
   strings: {
+    'view.density.compact': 'Компактный вид',
+    'view.density.detailed': 'Подробный вид',
+    'disk.freeShort': 'Своб. {free}',
+    'disk.unreportedShort': 'Нет данных',
     // --- shared ---------------------------------------------------------------------------------
     'punct.semicolon': '; ',
     'punct.comma': ', ',

@@ -20,9 +20,9 @@ export function diskSettings(raw = {}) {
   return { percent: ordered('percent', 1, 100, 1), freeGb: ordered('freeGb', 0, 10000, -1) }
 }
 
-export function diskSize(bytes) {
-  if (bytes >= 1e12 - 5e8) return Number((bytes / 1e12).toFixed(2)) + ' TB'
-  return Number((bytes / DISK_GB).toFixed(bytes < 10 * DISK_GB ? 1 : 0)) + ' GB'
+export function diskSize(bytes, compact = false) {
+  if (bytes >= 1e12 - 5e8) return Number((bytes / 1e12).toFixed(2)) + (compact ? 'T' : ' TB')
+  return Number((bytes / DISK_GB).toFixed(bytes < 10 * DISK_GB ? 1 : 0)) + (compact ? 'G' : ' GB')
 }
 
 export function volumeAssessment(v, settings) {

@@ -11,7 +11,7 @@ export type DiskVolume = VolumeReading & {
   reason: string
 }
 export function diskSettings(raw?: Partial<{ percent: Record<string, unknown>; freeGb: Record<string, unknown> }>): DiskHealthSettings
-export function diskSize(bytes: number): string
+export function diskSize(bytes: number, compact?: boolean): string
 export function volumeAssessment(v: VolumeReading, settings: DiskHealthSettings): DiskVolume | null
 export function compareVolumes(a: DiskVolume, b: DiskVolume): number
 export function assessDisk(disk: DiskReading | null | undefined, settings?: DiskHealthSettings): DiskVolume | null

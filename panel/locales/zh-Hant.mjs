@@ -3,6 +3,10 @@ export default {
   id: 'zh-Hant',
   name: '繁體中文',
   strings: {
+    'view.density.compact': '緊湊檢視',
+    'view.density.detailed': '趨勢檢視',
+    'disk.freeShort': '剩 {free}',
+    'disk.unreportedShort': '未回報',
     // --- shared ---------------------------------------------------------------------------------
     'punct.semicolon': '；',
     'punct.comma': '，',

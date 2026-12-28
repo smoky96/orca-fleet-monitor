@@ -4,6 +4,10 @@ export default {
   id: 'en',
   name: 'English',
   strings: {
+    'view.density.compact': 'Compact view',
+    'view.density.detailed': 'Detailed view',
+    'disk.freeShort': '{free} free',
+    'disk.unreportedShort': 'Not reported',
     // --- shared ---------------------------------------------------------------------------------
     'punct.semicolon': '; ',
     'punct.comma': ', ',

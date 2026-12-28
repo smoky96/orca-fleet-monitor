@@ -26,7 +26,7 @@ import { FIRST_VERSIONED, HISTORY_SLOTS, INSTALL_SOURCE, MAX_CORES_DRAWN, SLOT_M
 import { createMotion } from './motion.mjs'
 import { createCardDrag, createOrderStore, inOrder, mergeOrder, moved, revealCard } from './reorder.mjs'
 import { ago, agoShort, duration, fillAgo, gb, loads, pct, share, size, temperature } from './format.mjs'
-import { joinReasons, t } from './i18n.mjs'
+import { joinReasons, language, t } from './i18n.mjs'
 
 /** Where Orca pairs another machine. There is no host call that opens it, so the panel says where.
  *  The English path; pairPath() gives it in the language in use. */
@@ -43,6 +43,16 @@ function withNode(text, name, node) {
 export const REPOSITORY_URL = 'https://github.com/mswdev/orca-fleet-monitor'
 const COPIED_MS = 2_000
 const RETRY_SETTLE_MS = 1_500
+const DENSITY_KEY = 'fleet-monitor.density'
+const FRESH_MS = 30_000
+
+function initialDensity() {
+  try {
+    return globalThis.window?.localStorage?.getItem(DENSITY_KEY) === 'detailed' ? 'detailed' : 'compact'
+  } catch {
+    return 'compact'
+  }
+}
 /** The span every chart shows. */
 export const WINDOW_MS = HISTORY_SLOTS * SLOT_MS
 
@@ -122,10 +132,14 @@ function tag(text) {
 /** On a card, how long ago its newest reading came ("3s ago"), kept current by the one-second
  *  ticker, so the overview shows each machine is updating without opening it. Visual only: the
  *  card's label is not rewritten every second, and its detail says the same at the top. */
-function cardAgo(m, now) {
+function cardAgo(m, now, compact) {
   // Only once there is a reading: a machine merely reached has nothing to be "just now".
   if (m.readingAt === null) return null
-  return since('span', { class: 'fm-card-ago', title: t('view.cardAgoTitle'), 'aria-hidden': 'true' }, '{ago:short}', m.readingAt, now)
+  const staleOnly = compact && !m.error && !m.lost
+  return since('span', {
+    class: 'fm-card-ago', title: t('view.cardAgoTitle'), 'aria-hidden': 'true',
+    'data-stale-only': staleOnly, hidden: staleOnly && now - m.readingAt <= FRESH_MS
+  }, '{ago:short}', m.readingAt, now)
 }
 
 /** On a card, a small red tag where the machine's Fleet Monitor is behind the newest one in the
@@ -135,15 +149,28 @@ function outdatedTag(m) {
   return h('span', { class: 'fm-tag fm-tag--warn', title: t('view.outdatedTitle'), 'aria-hidden': 'true' }, t('view.outdatedTag'))
 }
 
-/** On a card, the version of Orca the machine runs, small at the bottom right: in red when another
- *  machine runs a newer one, which its title (shown on hover) names. The card's label says it too. */
+/** The installed Orca version and, when one exists, the newer version in this fleet. */
+function orcaTitle(o) {
+  return o.outdated
+    ? t('view.orcaOutdatedTitle', { version: o.version, newestOn: o.newestOn, newest: o.newest })
+    : t('view.orcaCurrentTitle', { version: o.version })
+}
+
 function cardOrca(m) {
   const o = m.orcaVersion
   if (!o) return null
-  const title = o.outdated
-    ? t('view.orcaOutdatedTitle', { version: o.version, newestOn: o.newestOn, newest: o.newest })
-    : t('view.orcaCurrentTitle', { version: o.version })
-  return h('span', { class: o.outdated ? 'fm-card-orca fm-card-orca--old' : 'fm-card-orca', title, 'aria-hidden': 'true' }, `Orca ${o.version}`)
+  return h('span', { class: o.outdated ? 'fm-card-orca fm-card-orca--old' : 'fm-card-orca', title: orcaTitle(o), 'aria-hidden': 'true' }, `Orca ${o.version}`)
+}
+
+function updateMarker(m) {
+  const fm = m.fleetMonitor
+  const warnings = []
+  if (m.orcaVersion?.outdated) warnings.push(orcaTitle(m.orcaVersion))
+  if (fm?.outdated) {
+    const runs = fm.version ? t('view.version.runs', { version: fm.version }) : t('view.version.runsOld', { first: FIRST_VERSIONED })
+    warnings.push(runs + ' · ' + t('view.fact.fmOutdated', { newest: fm.newest }))
+  }
+  return warnings.length ? h('span', { class: 'fm-update-marker', title: warnings.join('\n'), 'aria-hidden': 'true' }, '!') : null
 }
 
 /** A big percentage. Its figure counts to a new reading rather than jump to it (motion.mjs). */
@@ -182,10 +209,11 @@ function memSub(m, spaced) {
 const pressureWord = (level) => t(`view.pressureWord.${level}`)
 
 /** A quiet word when macOS's memory pressure is not normal: yellow (warning) or red (critical). */
-function pressureMarker(m) {
+function pressureMarker(m, compact = false) {
   const level = m.mem.mac?.pressure
   if (level !== 'warning' && level !== 'critical') return null
-  return h('span', { class: 'fm-pressure', data: { health: level === 'critical' ? 'critical' : 'strained' } }, t('view.pressureMarker', { level: t(`pressure.${level}`) }))
+  const title = t('view.pressureMarker', { level: t(`pressure.${level}`) })
+  return h('span', { class: 'fm-pressure', title, data: { health: level === 'critical' ? 'critical' : 'strained' } }, compact ? '!' : title)
 }
 
 /** Memory for a screen reader, named as the panel names it. */
@@ -213,15 +241,19 @@ function summaryText(fleet) {
 }
 
 function overviewHeader(fleet, ui) {
+  const compact = ui.density === 'compact'
+  const switchTo = t(compact ? 'view.density.detailed' : 'view.density.compact')
   return h(
     'header',
-    { class: 'fm-top', 'data-key': 'top' },
+    { class: 'fm-top fm-top--overview', 'data-key': 'top' },
     h(
       'div',
       { class: 'fm-top-text' },
       h('h1', { class: 'fm-title' }, 'Fleet Monitor'),
-      h('p', { class: 'fm-summary', 'aria-live': 'polite' }, summaryText(fleet))
+      h('p', { class: 'fm-summary', title: summaryText(fleet), 'aria-live': 'polite' }, summaryText(fleet))
     ),
+    h('button', { type: 'button', class: 'fm-icon-btn fm-ghost', 'data-action': 'density', 'aria-label': switchTo, title: switchTo },
+      icon(s('path', { d: compact ? 'M2 12l4-6 3 3 5-7' : 'M2 3h12M2 8h12M2 13h12' }))),
     h(
       'button',
       {
@@ -293,8 +325,8 @@ function diskSection(disk, now) {
   const v = disk.tightest
   const label = t('act.disk')
   return h('section', { class: 'fm-section', 'aria-label': label, 'data-key': 'disk', data: { tone: v.tone } },
-    h('h2', {}, label), h('div', { class: 'fm-disk-label', title: v.name }, v.name),
-    h('div', { class: 'fm-reading' }, h('strong', {}, t('disk.free', { free: diskSize(v.freeBytes) }))),
+    h('div', { class: 'fm-disk-head' }, h('h2', {}, label), h('span', { class: 'fm-disk-label', title: v.name }, v.name),
+      h('strong', {}, t('disk.free', { free: diskSize(v.freeBytes) }))),
     h('p', { class: 'fm-disk-caption' }, t('disk.of', { total: diskSize(v.totalBytes), pct: pct(v.usedPct) }) + ' · ' + statsText(disk.stats)),
     chart({ ...disk, pct: v.usedPct }, label, chartLabel(label, v.usedPct, disk.stats), now, 'chart:disk'),
     h('ul', { class: 'fm-vols' }, (disk.volumes.length ? disk.volumes : [v]).map((vol) =>
@@ -304,7 +336,7 @@ function diskSection(disk, now) {
           h('span', { class: 'fm-disk-free' }, t('disk.free', { free: diskSize(vol.freeBytes) }))), diskBar(vol)))))
 }
 
-function cardAria(m, now, showDisk) {
+function cardAria(m, now, showDisk, readingTime) {
   if (m.status === 'connecting') return t('view.aria.connecting', { name: m.name })
   const lost = m.lost
     ? m.lost.lastReadingAt === null
@@ -328,9 +360,9 @@ function cardAria(m, now, showDisk) {
   const o = m.orcaVersion
   const orca = o ? (o.outdated ? t('view.aria.orcaOutdated', { version: o.version, newestOn: o.newestOn, newest: o.newest }) : t('view.aria.orca', { version: o.version })) : ''
   // As of this draw (each new reading redraws the card), not ticking: a label is not a live region.
-  const fresh = m.readingAt === null ? '' : t('view.aria.fresh', { ago: agoShort(m.readingAt, now) })
+  const fresh = m.readingAt === null ? '' : t('view.aria.fresh', { ago: readingTime || agoShort(m.readingAt, now) })
   const tagged = m.tag ? t('view.aria.tag', { tag: m.tag }) : ''
-  return t('view.aria.card', { name: m.name, tag: tagged, health: m.healthLabel, why, cpu, mem, outdated, orca, fresh })
+  return t('view.aria.card', { name: m.name, tag: tagged, health: m.healthLabel, why, cpu, mem, outdated, orca, fresh: fresh + lost })
 }
 
 /** The card of a machine that stopped answering while its memory was elevated. */
@@ -353,6 +385,44 @@ function metric(label, value, sub, tone, sparkline, marker = null) {
   )
 }
 
+// RAM uses binary units, like the full memory reading. Give each quantity its unit when they differ.
+function compactMemory(mem) {
+  const capacity = (bytes) => {
+    const gib = bytes / 2 ** 30
+    const value = gib >= 1024 ? gib / 1024 : gib
+    return Number(value.toFixed(value >= 100 ? 0 : 1)) + (gib >= 1024 ? 'T' : 'G')
+  }
+  if (mem.totalBytes === null) return '–'
+  const total = capacity(mem.totalBytes)
+  if (mem.kind === 'pressure') return total
+  if (mem.usedBytes === null || !mem.reliable) return '–'
+  const used = capacity(mem.usedBytes)
+  return (used.at(-1) === total.at(-1) ? used.slice(0, -1) : used) + '/' + total
+}
+
+function compactMetric(key, label, value, sub, title, tone, marker = null) {
+  const number = pct(value)
+  return h('span', { class: 'fm-metric', 'data-metric': key, data: { tone }, title },
+    h('span', { class: 'fm-metric-top' }, h('span', { class: 'fm-metric-label' }, label, marker),
+      h('strong', { class: 'fm-percent' }, h('span', { class: 'fm-num', 'data-num': value === null ? null : number }, number), value === null ? null : '%')),
+    h('span', { class: 'fm-track', 'aria-hidden': 'true' }, value === null ? null : h('span', { style: { width: value + '%' } })),
+    h('span', { class: 'fm-sub' }, sub))
+}
+
+function compactMetrics(m, showDisk, cpuSub) {
+  const v = m.disk?.tightest
+  let disk = null
+  if (showDisk) {
+    const free = v ? t('disk.freeShort', { free: diskSize(v.freeBytes, true) }) : t('disk.unreportedShort')
+    const sub = v && m.disk.volumes.length > 1 ? free + ' · ' + v.name : free
+    disk = compactMetric('disk', t('act.disk'), v?.usedPct ?? null, sub, v ? diskWords(v) : t('disk.unreported'), v?.tone)
+  }
+  return h('span', { class: 'fm-compact-metrics' },
+    compactMetric('cpu', 'CPU', m.cpu.pct, cpuSub, cpuSub, m.cpu.tone),
+    compactMetric('memory', m.mem.label, currentOf(m.mem), compactMemory(m.mem), [m.mem.label, memSub(m, true)].filter(Boolean).join(' · '), m.mem.tone, pressureMarker(m, true)),
+    disk)
+}
+
 function skeletonMetrics() {
   const column = (labelWidth) =>
     h(
@@ -367,7 +437,9 @@ function skeletonMetrics() {
 
 /** `drag`: whether this card is the one lifted, and whether there are others to move it among
  *  (a lifted card follows the pointer, so it never slides like the rest). */
-function card(m, now, showDisk, drag = { lifted: false, movable: false }) {
+function card(m, now, showDisk, compact, drag) {
+  const readingTime = compact && m.online && m.readingAt !== null ? new Date(m.readingAt).toLocaleString(language()) : ''
+  const label = cardAria(m, now, showDisk, readingTime)
   const props = {
     type: 'button',
     'data-key': `card:${m.id}`,
@@ -375,7 +447,8 @@ function card(m, now, showDisk, drag = { lifted: false, movable: false }) {
     'data-dragging': drag.lifted ? '' : null,
     'data-action': 'open',
     'data-id': m.id,
-    'aria-label': cardAria(m, now, showDisk),
+    'aria-label': label,
+    title: compact ? [m.name, readingTime, m.online && m.orcaVersion ? orcaTitle(m.orcaVersion) : '', m.lost?.summary].filter(Boolean).join('\n') : null,
     'aria-keyshortcuts': drag.movable ? 'Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight' : null
   }
   if (m.status === 'connecting') {
@@ -383,12 +456,17 @@ function card(m, now, showDisk, drag = { lifted: false, movable: false }) {
       'button',
       { ...props, class: 'fm-card fm-card--waiting' },
       h('span', { class: 'fm-card-head' }, dot(m), h('span', { class: 'fm-name' }, m.name), h('span', { class: 'fm-state' }, t('view.connecting'))),
-      h('span', { class: 'fm-skel', 'aria-hidden': 'true' }, skeletonMetrics())
+      compact ? null : h('span', { class: 'fm-skel', 'aria-hidden': 'true' }, skeletonMetrics())
     )
   }
   if (!m.online && m.lost) return lostCard(m, now, props)
   if (!m.online) {
     const seen = lastSeenText(m)
+    if (compact) {
+      return h('button', { ...props, class: 'fm-card fm-card--offline', title: label },
+        h('span', { class: 'fm-card-head' }, dot(m), h('span', { class: 'fm-name' }, m.name),
+          h('span', { class: 'fm-state' }, t('view.offline'), seen ? [' · ', since('span', {}, '{ago:short}', m.lastSeenAt, now)] : null)))
+    }
     return h(
       'button',
       { ...props, class: 'fm-card fm-card--offline' },
@@ -398,28 +476,28 @@ function card(m, now, showDisk, drag = { lifted: false, movable: false }) {
         : h('span', { class: 'fm-card-note' }, t('view.notReached'))
     )
   }
+  const estimate = m.cpu.estimated || (m.tier === 'basic' && m.cpu.pct === null)
+  const cpuSub = estimate ? t(m.cpu.pct === null ? 'view.noEstimate' : 'view.estimate') : coresText(m)
   return h(
     'button',
     { ...props, class: 'fm-card' },
-    // Tags follow the name, which gives way (an ellipsis) before they do. The time and the level
-    // stay together on the right at one width, so the ticking time never moves the name or tags,
-    // and wrap together to a line of their own when the head is too narrow.
+    // Keep the name and its tags together, with the reading age and health on the right.
     h(
       'span',
       { class: 'fm-card-head' },
       dot(m),
-      h('span', { class: 'fm-card-title' }, h('span', { class: 'fm-name' }, m.name), tag(m.tag), outdatedTag(m)),
-      h('span', { class: 'fm-card-status' }, cardAgo(m, now), level(m.health, m.healthLabel, m.reasons))
+      h('span', { class: 'fm-card-title' }, h('span', { class: 'fm-name' }, m.name), tag(compact && !m.local ? '' : m.tag), compact ? updateMarker(m) : outdatedTag(m)),
+      h('span', { class: 'fm-card-status' }, cardAgo(m, now, compact), level(m.health, m.healthLabel, m.reasons))
     ),
     m.lost ? h('span', { class: 'fm-lost-line', data: { health: m.lost.level } }, m.lost.label, ' · ', lostNote('span', 'fm-lost-note', m, now)) : null,
-    h(
+    compact ? compactMetrics(m, showDisk, cpuSub) : h(
       'span',
       { class: 'fm-metrics' },
-      metric('CPU', m.cpu.pct, m.cpu.estimated ? (m.cpu.pct === null ? t('view.noEstimate') : t('view.estimate')) : coresText(m), m.cpu.tone, spark(m.cpu, now, 'spark:cpu')),
+      metric('CPU', m.cpu.pct, cpuSub, m.cpu.tone, spark(m.cpu, now, 'spark:cpu')),
       metric(m.mem.label, m.mem.reliable ? m.mem.pct : null, memSub(m, false), m.mem.tone, spark(m.mem, now, 'spark:mem'), pressureMarker(m))
     ),
-    showDisk ? diskStrip(m.disk) : null,
-    cardOrca(m)
+    !compact && showDisk ? diskStrip(m.disk) : null,
+    compact ? null : cardOrca(m)
   )
 }
 
@@ -490,7 +568,8 @@ function overview(fleet, ui, now) {
   // In the person's order: the one being dragged, else the one kept (reorder.mjs).
   const movable = fleet.machines.length > 1
   const machines = inOrder(fleet.machines, ui.drag?.order ?? ui.order)
-  nodes.push(h('div', { class: 'fm-grid', 'data-key': 'grid' }, machines.map((m) => card(m, now, fleet.showDisk, { lifted: ui.drag?.id === m.id, movable }))))
+  nodes.push(h('div', { class: 'fm-grid', 'data-key': 'grid', data: { density: ui.density } },
+    machines.map((m) => card(m, now, fleet.showDisk, ui.density === 'compact', { lifted: ui.drag?.id === m.id, movable }))))
   // Where a moved card went, for screen readers; present before any move, so the change is heard.
   nodes.push(h('p', { class: 'fm-sr', role: 'status', 'aria-live': 'polite', 'data-key': 'order-status' }, ui.orderSpoken))
   if (fleet.remotes === 0) nodes.push(fleet.cliError ? cliProblemBlock(fleet) : emptyBlock())
@@ -686,8 +765,9 @@ function cpuSection(m, now, showDisk) {
   return h(
     'section',
     { class: 'fm-section', data: { tone: m.cpu.tone }, 'aria-label': 'CPU', 'data-key': 'cpu' },
-    h('div', { class: 'fm-section-head' }, h('h2', {}, 'CPU'), sub ? h('span', { class: 'fm-sub' }, sub) : null),
-    h('div', { class: 'fm-reading' }, big(m.cpu.pct, true), h('span', { class: 'fm-sub' }, statsText(m.cpu.stats))),
+    h('div', { class: 'fm-chart-head' },
+      h('div', { class: 'fm-section-head' }, h('h2', {}, 'CPU'), sub ? h('span', { class: 'fm-sub' }, sub) : null),
+      h('div', { class: 'fm-reading' }, big(m.cpu.pct, true), h('span', { class: 'fm-sub' }, statsText(m.cpu.stats)))),
     estimateNote(m, showDisk),
     chart(m.cpu, m.cpu.estimated ? t('view.cpuEstimate') : 'CPU', chartLabel(m.cpu.estimated ? t('view.cpuEstimate') : 'CPU', m.cpu.pct, m.cpu.stats), now, 'chart:cpu'),
     m.cpu.groups
@@ -758,8 +838,9 @@ function memorySection(m, now, suggest = null) {
   return h(
     'section',
     { class: 'fm-section', data: { tone: m.mem.tone }, 'aria-label': m.mem.label, 'data-key': 'memory' },
-    h('div', { class: 'fm-section-head' }, h('h2', {}, m.mem.label), h('span', { class: 'fm-sub' }, memSub(m, true))),
-    h('div', { class: 'fm-reading' }, big(value, true), used ? h('span', { class: 'fm-sub' }, t('view.used')) : null, h('span', { class: 'fm-sub' }, statsText(m.mem.stats))),
+    h('div', { class: 'fm-chart-head' },
+      h('div', { class: 'fm-section-head' }, h('h2', {}, m.mem.label), h('span', { class: 'fm-sub' }, memSub(m, true))),
+      h('div', { class: 'fm-reading' }, big(value, true), used ? h('span', { class: 'fm-sub' }, t('view.used')) : null, h('span', { class: 'fm-sub' }, statsText(m.mem.stats)))),
     suggestLine(suggest),
     note !== null ? h('p', { class: 'fm-note', 'data-key': 'pressure-note' }, `${t('view.pressureAsOrca')}${note ? `${t('punct.sentence')}${note}` : ''}`) : null,
     m.mem.kind === 'unavailable'
@@ -778,8 +859,7 @@ function workspacesSection(m) {
   return h(
     'section',
     { class: 'fm-section', 'aria-label': t('view.ws.title'), 'data-key': 'workspaces' },
-    h('h2', {}, t('view.ws.title')),
-    h('div', { class: 'fm-ws-head', 'aria-hidden': 'true' }, h('span', {}, t('view.ws.workspace')), h('span', {}, 'CPU'), h('span', {}, t('view.ws.memory'))),
+    h('div', { class: 'fm-ws-head' }, h('h2', {}, t('view.ws.title')), h('span', { 'aria-hidden': 'true' }, 'CPU'), h('span', { 'aria-hidden': 'true' }, t('view.ws.memory'))),
     h(
       'ol',
       { class: 'fm-ws-list' },
@@ -920,7 +1000,7 @@ function factsSection(id, title, facts) {
     'section',
     { class: 'fm-section', 'aria-label': title, 'data-key': `facts:${id}` },
     h('h2', {}, title),
-    h('dl', { class: 'fm-facts' }, facts.map(factRow))
+    h('dl', { class: id === 'System' ? 'fm-facts fm-system-facts' : 'fm-facts' }, facts.map(factRow))
   )
 }
 
@@ -1118,6 +1198,7 @@ export function mountFleetView(
     star: 'idle',
     nav: { view: 'overview', id: null },
     pairOpen: false,
+    density: initialDensity(),
     installOpen: new Set(),
     copied: new Map(),
     copyFailed: new Set(),
@@ -1529,6 +1610,15 @@ export function mountFleetView(
         ui.pairOpen = !ui.pairOpen
         draw()
         break
+      case 'density':
+        ui.density = ui.density === 'compact' ? 'detailed' : 'compact'
+        try {
+          globalThis.window?.localStorage?.setItem(DENSITY_KEY, ui.density)
+        } catch {
+          // Storage may be unavailable or full. This panel still keeps the choice until it closes.
+        }
+        draw()
+        break
       case 'install':
         if (ui.installOpen.has(id)) ui.installOpen.delete(id)
         else ui.installOpen.add(id)
@@ -1695,6 +1785,10 @@ export function mountFleetView(
     const workerAt = workerNow()
     for (const node of root.querySelectorAll('[data-since]')) {
       const at = Number(node.getAttribute('data-since'))
+      if (node.hasAttribute('data-stale-only')) {
+        if (workerAt - at <= FRESH_MS) continue
+        node.removeAttribute('hidden')
+      }
       const text = fillAgo(node.getAttribute('data-template') ?? '{ago}', at, workerAt)
       if (node.textContent !== text) node.textContent = text
     }

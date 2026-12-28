@@ -3,6 +3,10 @@ export default {
   id: 'tr',
   name: 'Türkçe',
   strings: {
+    'view.density.compact': 'Kompakt görünüm',
+    'view.density.detailed': 'Ayrıntılı görünüm',
+    'disk.freeShort': '{free} boş',
+    'disk.unreportedShort': 'Bildirilmedi',
     // --- shared ---------------------------------------------------------------------------------
     'punct.semicolon': '; ',
     'punct.comma': ', ',

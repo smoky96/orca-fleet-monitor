@@ -3,6 +3,10 @@ export default {
   id: 'ko',
   name: '한국어',
   strings: {
+    'view.density.compact': '간결한 보기',
+    'view.density.detailed': '상세 보기',
+    'disk.freeShort': '여유 {free}',
+    'disk.unreportedShort': '보고되지 않음',
     // --- shared ---------------------------------------------------------------------------------
     'punct.semicolon': '; ',
     'punct.comma': ', ',

@@ -3,6 +3,10 @@ export default {
   id: 'zh-CN',
   name: '简体中文',
   strings: {
+    'view.density.compact': '紧凑视图',
+    'view.density.detailed': '趋势视图',
+    'disk.freeShort': '剩 {free}',
+    'disk.unreportedShort': '未上报',
     // --- shared ---------------------------------------------------------------------------------
     'punct.semicolon': '；',
     'punct.comma': '，',
