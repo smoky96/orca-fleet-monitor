@@ -8,6 +8,8 @@ import type { MachineState } from './model.ts'
 import { joinReasons, t } from '../panel/i18n.mjs'
 
 export const STATUS_BAR_ID = 'fleet'
+const STATUS_BAR_TEXT_MAX = 64
+const STATUS_BAR_TOOLTIP_MAX = 256
 
 export type StatusBarView = {
   text: string
@@ -120,5 +122,10 @@ export function statusBarView(all: readonly MachineState[], options: StatusBarOp
   })
   const paused = all.length > machines.length
   if (paused) lines.push(t('status.paused'))
-  return { text, icon: 'gauge', tone, tooltip: clip(['Fleet Monitor', ...lines].join('\n'), 1_000) }
+  return {
+    text: clip(text, STATUS_BAR_TEXT_MAX),
+    icon: 'gauge',
+    tone,
+    tooltip: clip(['Fleet Monitor', ...lines].join('\n'), STATUS_BAR_TOOLTIP_MAX)
+  }
 }

@@ -105,6 +105,19 @@ describe('disk space, health and history', () => {
       setLanguage('en')
     }
   })
+  test('status bar fits host limits for ten long machine names with disk readings', () => {
+    const base = machine(disk(volume('/work', 269, 5.6)))
+    const fleet = Array.from({ length: 10 }, (_, i) => ({
+      ...base,
+      id: String(i),
+      name: 'build-'.repeat(16) + i
+    }))
+    const { text, tooltip } = statusBarView(fleet)
+    assert.ok(text.length <= 64)
+    assert.match(tooltip, /Disk · \/work · 5\.6 GB free/)
+    assert.equal(tooltip.length, 256)
+    assert.ok(tooltip.endsWith('…'))
+  })
   test('partial and equal-time disk points preserve CPU, memory and RAM through panel merge; du sheds first', () => {
     const ring = new HistoryRing()
     ring.add({ t: 100, cpu: 14, mem: 70, ram: 83 }, 100)
