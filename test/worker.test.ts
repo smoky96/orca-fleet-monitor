@@ -461,3 +461,17 @@ test("the status bar follows Orca's language as a panel reports it, and the lang
     setLanguage('en')
   }
 })
+
+test('disk settings reach snapshots and posts after a live settings change', async () => {
+  const sim = await mount({ diskBusyPercent: 73, diskCriticalFreeGb: 4 })
+  const first = (await sim.mounted.request('fleet.snapshot')) as FleetSnapshot
+  assert.deepEqual([first.showDisk, first.thresholds.disk?.percent.busy, first.thresholds.disk?.freeGb.critical], [true, 73, 4])
+  await sim.orca().settings.set('showDisk', false)
+  await sim.orca().settings.set('diskCriticalFreeGb', 0)
+  await sim.settle()
+  sim.time.advance(2000)
+  await sim.settle()
+  const update = sim.mounted.posts.filter((post) => post.event === 'fleet.update').at(-1)?.payload as FleetSnapshot
+  assert.deepEqual([update.showDisk, update.thresholds.disk?.freeGb.critical], [false, 0])
+  await sim.mounted.deactivate()
+})

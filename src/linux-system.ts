@@ -536,20 +536,20 @@ function isEntryName(name: string): boolean {
 /** Filesystems that hold a person's files on a disk of this machine. Network (nfs, cifs), virtual
  *  (proc, tmpfs, overlay, squashfs of a snap) and FUSE ones are left out: statfs of a stale network
  *  mount can block. */
-const DISK_FS = new Set(['ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'zfs', 'f2fs', 'jfs', 'reiserfs', 'bcachefs', 'vfat', 'exfat', 'ntfs', 'ntfs3', 'hfsplus', 'apfs'])
+export const DISK_FS = new Set(['ext2', 'ext3', 'ext4', 'xfs', 'btrfs', 'zfs', 'f2fs', 'jfs', 'reiserfs', 'bcachefs', 'vfat', 'exfat', 'ntfs', 'ntfs3', 'hfsplus', 'apfs'])
 /** Mounts no one counts as a disk of theirs: the system's own, boot partitions, snaps, containers,
  *  and the files a container is given by bind mounts (/etc/hostname, /etc/hosts). Disks a desktop
  *  mounts for a person under /run/media are theirs, though the rest of /run is not. */
 const SKIPPED_MOUNTS = ['/proc', '/sys', '/dev', '/run', '/etc', '/boot', '/snap', '/var/snap', '/var/lib/docker', '/var/lib/containers', '/var/lib/kubelet']
 const PERSONAL_MOUNTS = ['/run/media/', '/media/', '/mnt/']
 
-function skippedMount(path: string): boolean {
+export function skippedMount(path: string): boolean {
   if (PERSONAL_MOUNTS.some((p) => path.startsWith(p))) return false
   return SKIPPED_MOUNTS.some((p) => path === p || path.startsWith(`${p}/`))
 }
 
 /** A path from /proc/self/mounts, where a space, tab, newline and backslash are octal escapes. */
-function unescapeMount(path: string): string {
+export function unescapeMount(path: string): string {
   return path.replace(/\\([0-7]{3})/g, (_, code: string) => String.fromCharCode(parseInt(code, 8)))
 }
 
@@ -585,7 +585,7 @@ export function mountEntries(text: unknown): MountEntry[] {
 /** Which of two mounts of one disk names it better: the one at `mainPath`; one of LINUX_SPACE_PATHS; else the one that
  *  shows more of the filesystem (its own root, not a folder or a file bound in from it, such as a
  *  container's /config.yaml); else the one nearer the root; else the one listed first. */
-function namesBetter(a: MountEntry, than: MountEntry, mainPath: string | null): boolean {
+export function namesBetter(a: MountEntry, than: MountEntry, mainPath: string | null): boolean {
   // Where the machine's own figures were read names its disk, so one disk is never two rows.
   if (mainPath !== null && (a.path === mainPath) !== (than.path === mainPath)) return a.path === mainPath
   const depth = (p: string) => p.split('/').filter(Boolean).length

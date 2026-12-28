@@ -269,6 +269,14 @@ export default {
     'view.place': '{name}，第 {place} 位，共 {total} 位',
 
     // --- activity tab and processes (panel/activity.mjs) ----------------------------------------
+    'disk.basicHealth': '此基础模式机器按内存和已上报的磁盘空间评级。有平均负载数据时，据此估算 CPU 使用率。',
+    'disk.free': '剩余 {free}',
+    'disk.of': '共 {total} · 已用 {pct}%',
+    'disk.unreported': '磁盘 — 未上报',
+    'disk.reasonPct': '{name} 已用 {pct}% ≥ {at}%',
+    'disk.reasonFree': '{name} 剩余 {free} ≤ {at}',
+    'disk.summary': '{name}：剩余 {free}，共 {total} · 已用 {pct}%',
+    'disk.alertLevel': '磁盘空间{level}',
     'act.startupDisk': '启动磁盘',
     'act.processN': '进程 {pid}',
     'act.noticeOlder': '将 {name} 上的 Fleet Monitor 更新到 {version} 或更高版本，即可在此查看它的网络、磁盘和进程。',

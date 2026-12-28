@@ -6,7 +6,7 @@
 
 <p>
 <b>A system monitor for every machine your Orca reaches.</b><br>
-Live CPU, memory, per-core load and the busiest workspaces for this computer and every paired Orca server, in one sidebar panel. It runs over Orca's own pairing, with no SSH.
+Live CPU, memory, per-core load and the busiest workspaces for this computer and every paired Orca server, in one sidebar panel. It uses Orca’s pairing for diagnostics and can read disk space from a paired headless Linux server over SSH.
 </p>
 
 <p>
@@ -44,13 +44,7 @@ Fleet Monitor is a plugin for [Orca](https://github.com/stablyai/orca). It puts 
 
 A paired server shows up without anything installed on it. Install Fleet Monitor there as well and you get measured CPU, the load on every core, network, disk, GPU and battery readings, its busiest processes and, on a Mac, real RAM usage.
 
-To install it on this computer, [open it in Orca](https://orca.dev/plugins/mswdev.fleet-monitor?catalog=community) or run:
-
-```sh
-orca plugin install mswdev.fleet-monitor
-```
-
-[Install](#install) has the command for a paired server.
+This fork adds disk monitoring in version 1.7.0. To use this checkout on your desktop, follow [Install](#install).
 
 > [!NOTE]
 > Fleet Monitor is built and tested on macOS. It also runs on Linux and Windows: a user confirmed both on 1.2.1, each as this computer and as a paired server, and 1.3 gives them the Activity tab. 1.3 was checked on a Windows 11 desktop against Task Manager, both as this computer and as a server paired with a Mac. A few readings are still a Mac's only, and [Requirements and limits](#requirements-and-limits) lists them. It needs the Orca desktop app, version 1.4.248 or later.
@@ -71,7 +65,7 @@ The panel opens on an overview with one card per machine. Click a card for that 
 - On a Mac running Fleet Monitor, memory is real RAM usage with its breakdown, swap and the kernel's pressure level. On a Windows computer running it, memory has the figures from Task Manager's memory page. [Memory](#memory) has the details.
 - On any machine running Fleet Monitor, the detail has two tabs. **Overview** is everything above. **Activity** has network, disk, GPU and battery readings and the machine's processes, to search and sort. [Activity](#activity) has the details.
 - While a machine's memory is strained or critical, its Memory card names the process using the most memory and how much it uses, when that is at least 5% of the machine's RAM. A machine short of memory can pause reading its processes; the card then gives the last figure it has, for up to 15 minutes, and says how old it is.
-- Health has four levels: OK, busy, strained and critical. It is the worse of the CPU level and the memory level, and the detail says why, for example "Strained: CPU 86% ≥ 85%".
+- Health has four levels: OK, busy, strained and critical. It takes the highest level reported by CPU, memory and disk, and the detail says why, for example "Strained: CPU 86% ≥ 85%".
 - A desktop notification tells you when a machine's memory reaches Strained or Critical, and when a machine stops answering while its memory is short. [Memory alerts](#memory-alerts) has the details.
 - Each level is drawn as one to four bars as well as a colour, so you can read it without the colour.
 - A machine that goes offline keeps its last readings and says when it was last seen.
@@ -112,7 +106,8 @@ A server that runs Orca's headless server instead of the desktop app stays at ba
 | CPU | An estimate from the load average, labelled as one | Measured. On Windows, the figure Task Manager shows: time busy, which Windows 11's Task Manager has shown since 2025 |
 | Per-core load, P-cores and E-cores | No | Yes |
 | Memory | What Orca reports: memory used, or for a Mac its memory-pressure percentage, labelled "memory pressure" | RAM used out of the total. On a Mac, also its breakdown, swap and the kernel's pressure level. On Windows, also available, committed, cached and the two pools |
-| Network, disk, GPU and battery | No | Yes, each where the machine reports it |
+| Disk space | Available on Linux with a configured SSH target | Local volumes and disk traffic |
+| Network, GPU and battery | No | Yes, each where the machine reports it |
 | CPU and GPU temperature | No | Yes, each where the machine reports it |
 | Processes | No | Every process on this computer, the busiest 60 or so on a paired server |
 | Busiest workspaces | Yes | Yes |
@@ -130,6 +125,18 @@ How each level is read:
 While a panel is open, Fleet Monitor checks basic machines about every 30 seconds for a newly installed copy, so a machine moves to full shortly after you install it there. If a full machine's readings stop arriving, it goes back to basic, within about 20 seconds while a panel is open, and returns to full when they start again.
 
 If a machine stays at basic after you install Fleet Monitor on it, its detail screen says why. Either the plugin is installed there but not running, or it is running and its readings are not arriving, which usually means **Publish this machine's readings** is off on that machine.
+
+## Disk space
+
+Overview shows the volume that most needs attention. Open a machine to see its free space, every reported volume and a 30-minute chart of the tightest volume’s usage at each sample. The chart can switch volumes over time. Activity also shows the free space on each volume. Disk sizes use decimal GB and TB.
+
+At the defaults a volume reaches Busy, Strained or Critical at 80%, 90% or 95% used, or with 25 GB, 15 GB or 8 GB free, respectively. A free-space floor applies only to a volume larger than twice that floor. Zero disables that floor. Ties in level go to the volume with fewer bytes available, then higher usage, then the startup volume.
+
+A paired headless Linux server can report disk space at the Basic level. Fleet Monitor matches its deployment target ID to Orca’s SSH host list and checks the candidate alias against your OpenSSH configuration before connecting. **SSH host aliases** accepts overrides such as `build-box=build-linux, staging-target=staging-linux`, keyed by environment name or target ID. Use an alias with a trusted host key and noninteractive authentication. **Read disk space over SSH on basic Linux machines** controls this channel.
+
+The reader runs a fixed read-only command about once a minute, with at most two SSH sessions at once. It includes writable local volumes and a container’s root overlay, and filters read-only mounts, network shares and file mounts. A failed read backs off for up to five minutes. The last successful reading expires after five minutes or twice the slow interval plus 30 seconds, whichever is longer.
+
+Disk alerts use new space samples. Critical alerts on the first reading and repeats every ten minutes while critical. Strained needs two consecutive readings within three minutes. Two minutes below strained re-arms the alert. Each machine can send up to six disk alerts per hour, including up to three strained and up to five critical alerts or reminders.
 
 ## Memory
 
@@ -220,7 +227,13 @@ What it cannot catch: a machine that goes from fine to locked up between two rea
 
 ## Install
 
-On this computer:
+For this fork, run the following from the root of your local checkout and review the fingerprint Orca prints.
+
+```sh
+orca plugin install .
+```
+
+To install the upstream release from the community catalog on this computer, run the following.
 
 ```sh
 orca plugin install mswdev.fleet-monitor
@@ -262,6 +275,12 @@ On a Linux desktop, type `orca-ide` where these commands say `orca`.
 | Temperatures in Fahrenheit | Off | Shows the temperatures in a machine's System section in °F instead of °C. |
 | Show Star on GitHub | On | Shows the Star on GitHub link at the foot of the panel. Turn it off to hide it; the version number stays. |
 | Alert when memory runs short | On | Sends a desktop notification when a machine's memory reaches Strained or Critical, or when it stops answering while its memory is short. [Memory alerts](#memory-alerts) has the details. |
+| Show disk space and include it in machine health | On | Shows disk space on Overview and in machine details and includes disk in health and the status bar. |
+| Disk busy, strained, critical at used (%) | 80, 90, 95 | Percent of capacity used. |
+| Disk busy, strained, critical at free (GB) | 25, 15, 8 | Free-space floors in decimal GB. |
+| Alert when disk space runs short | On | Enables desktop disk alerts independently of the Overview display. |
+| Read disk space over SSH on basic Linux machines | On | Samples local writable disks on a paired Basic Linux machine. |
+| SSH host aliases | Empty | Optional environment name or target ID to OpenSSH alias mappings, separated by commas or newlines. |
 | Orca CLI path | Empty | Leave it empty to find the CLI that ships with this Orca. On Windows that is `orca.exe`; a path to `orca.cmd` uses the `orca.exe` beside it. |
 | Publish this machine's readings | On | Writes a short reading to this plugin's log every 5 seconds, so a paired desktop can show this machine at the full level. It also writes the names and owners of its top processes about every 30 seconds. |
 | Monitor in the background | On | Reads machines on the slow interval while no panel is open, to keep the status bar current and to send memory alerts for paired machines. Off, paired machines alert only while a panel is open. |
@@ -319,8 +338,9 @@ Anyone who can read that machine's plugin logs can read these lines. That means 
 
 Fleet Monitor is a full-access (`trusted-worker`) plugin: its worker runs as a Node process on your machine.
 
-- It asks for two capabilities: `settings:own`, and `notifications:show` for the memory notifications. It adds one panel, one status bar item and two commands, **Show Fleet Monitor** and **Fleet Monitor: Send a test alert**.
+- It asks for two capabilities: `settings:own`, and `notifications:show` for memory and disk notifications. It adds one panel, one status bar item and two commands, **Show Fleet Monitor** and **Fleet Monitor: Send a test alert**.
 - It runs these Orca CLI commands, all read-only: `environment list`, `host list`, `diagnostics memory`, `plugin list`, `plugin logs` and `status`. The last four also run against paired servers.
+- For Basic Linux disk readings it uses the configured OpenSSH client and known host keys, reads mount information and disk space, and checks mount paths for directories.
 - It runs `plugin open` on this machine when you click the status bar item.
 - On macOS it runs `vm_stat` and `sysctl` with each 5-second reading, to measure memory, swap and memory pressure, and `sysctl -n hw.perflevel0.logicalcpu hw.perflevel1.logicalcpu` once, to learn which cores are which. It also runs `ps` and `top` for the process list, `netstat` and `route` for the network, `ioreg` for disk traffic and the GPU, `mount` once a minute for the list of disks, `pmset` for the battery, and `osascript` every 30 seconds for the temperatures, with a short script that reads its chip's temperature keys from the SMC (it asks the SMC for nothing but a key's type and its value). On Linux it reads files under `/proc` and `/sys`, among them the name of each process's executable, and `/etc/passwd` for the names of process owners, and runs `nvidia-smi` for the GPU's utilisation and temperature when an NVIDIA driver is loaded and `zfs list` once a minute when a ZFS pool is mounted. On Windows it keeps one Windows PowerShell process running and asks it for the memory, network, disk, drive, GPU, battery, thermal zone and process figures, which come from .NET, the system's performance counters and, for the list of drives once a minute, WMI's `Win32_Volume`. On a Windows computer with no battery it runs NVIDIA's `nvidia-smi.exe` every 30 seconds, where NVIDIA's driver has put it, for the GPU's temperature. It runs `qprocess *` for the names of process owners, at most every 2 seconds and usually every 10, and `taskkill` to end a CLI call that timed out.
 
@@ -344,7 +364,7 @@ Fleet Monitor treats a paired server, the CLI's answers about it and the lines i
 - Orca 1.4.248 or later.
 - The Orca desktop app. The panel is not made for Orca's browser client (`orca serve` opened in a web browser).
 - macOS, Linux or Windows, for this computer and for paired servers. Fleet Monitor is built and tested on macOS. On Linux and Windows it has had one user's check so far: a Windows desktop and a Linux machine on 1.2.1, each showing the other at the full level. 1.3 was also checked on a Windows 11 desktop with an NVIDIA GPU: the CPU, GPU, memory and process figures against Windows' own counters (the CPU against the time-busy figure Task Manager shows, since 1.3.1), and the view of it from a paired Mac. Windows needs 1.2.1 or later, because earlier versions could not run the Orca CLI there. The Activity readings 1.3 adds run on Linux, Windows and macOS machines in CI with every change, but those machines have no GPU worth the name and no battery. The GPU reading has been checked on Windows with an NVIDIA GPU; it and the battery are still unchecked on real Linux hardware, and the battery on a Windows laptop.
-- Each paired machine's version, and the names of its disks, need Fleet Monitor 1.4 or later there and on this computer. A paired machine on an older version shows as older than 1.4.0, and its disk tile shows its startup disk without a name.
+- Full-tier volume names and plugin versions require Fleet Monitor 1.4 or later at both ends. The SSH disk reader gets Basic Linux volume names from their mount paths. A paired machine on an older version shows as older than 1.4.0, and its disk tile shows its startup disk without a name.
 - Some readings are a Mac's only: swap and the kernel's pressure level, the split into P-cores and E-cores, and energy impact. Windows has its own memory breakdown (Task Manager's) and no load average.
 - History covers the last 30 minutes. The worker keeps it in memory, so it starts again whenever Orca or the plugin restarts. So does what it has already alerted about: after a restart, a machine that is still short of memory alerts again.
 - When a machine reaches the full level, the readings still in its log, about the last 14 minutes on a machine that also publishes its processes (16 otherwise), fill the gaps in its history. They are added only where there is no reading yet.

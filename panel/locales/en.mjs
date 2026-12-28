@@ -273,6 +273,14 @@ export default {
     'view.place': '{name}, place {place} of {total}',
 
     // --- activity tab and processes (panel/activity.mjs) ----------------------------------------
+    'disk.basicHealth': 'Health uses memory and reported disk space on this Basic machine. CPU estimates come from the load average when available.',
+    'disk.free': '{free} free',
+    'disk.of': 'of {total} · {pct}%',
+    'disk.unreported': 'Disk — not reported',
+    'disk.reasonPct': '{name} {pct}% ≥ {at}%',
+    'disk.reasonFree': '{name} {free} free ≤ {at}',
+    'disk.summary': '{name}: {free} free of {total} · {pct}% used',
+    'disk.alertLevel': 'disk space {level}',
     'act.startupDisk': 'Startup disk',
     'act.processN': 'Process {pid}',
     'act.noticeOlder': 'Update Fleet Monitor on {name} to {version} or later to see its network, disk and processes here.',

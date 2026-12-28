@@ -272,6 +272,14 @@ export default {
     'view.place': '{name}, Position {place} von {total}',
 
     // --- activity tab and processes (panel/activity.mjs) ----------------------------------------
+    'disk.basicHealth': 'Speicher und gemeldeter Plattenplatz bestimmen den Zustand dieses Rechners. Die CPU-Schätzung nutzt die mittlere Systemlast, sofern verfügbar.',
+    'disk.free': '{free} frei',
+    'disk.of': 'von {total} · {pct} %',
+    'disk.unreported': 'Datenträger — keine Daten',
+    'disk.reasonPct': '{name}: {pct} % ≥ {at} %',
+    'disk.reasonFree': '{name}: {free} frei ≤ {at}',
+    'disk.summary': '{name}: {free} von {total} frei · {pct} % belegt',
+    'disk.alertLevel': 'Speicherplatz: {level}',
     'act.startupDisk': 'Startvolume',
     'act.processN': 'Prozess {pid}',
     'act.noticeOlder': 'Aktualisiere Fleet Monitor auf {name} mindestens auf {version}, um hier Netzwerk, Festplatten und Prozesse des Rechners zu sehen.',

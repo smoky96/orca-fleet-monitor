@@ -4,7 +4,7 @@
   "execution": "trusted-worker",
   "id": "fleet-monitor",
   "name": "Fleet Monitor",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "description": "System monitor for Orca: live CPU usage, per-core load and memory usage (RAM, swap, memory pressure) for this computer and all your paired remote servers. Like an activity monitor or task manager for all your machines: performance monitoring, stats and system resources in one sidebar panel.",
   "author": { "name": "mswdev" },
   "repository": "https://github.com/mswdev/orca-fleet-monitor",
@@ -235,6 +235,83 @@
         "description": "Show a desktop notification when a machine's memory reaches critical (on its first reading) or strained (two readings in a row), with a reminder every 10 minutes while it stays critical, and when a machine stops answering while its memory is short.",
         "type": "boolean",
         "default": true
+      },
+      {
+        "key": "showDisk",
+        "title": "Show disk space and include it in machine health",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "diskBusyPercent",
+        "title": "Disk busy at used (%)",
+        "type": "integer",
+        "default": 80,
+        "minimum": 1,
+        "maximum": 100
+      },
+      {
+        "key": "diskStrainedPercent",
+        "title": "Disk strained at used (%)",
+        "type": "integer",
+        "default": 90,
+        "minimum": 1,
+        "maximum": 100
+      },
+      {
+        "key": "diskCriticalPercent",
+        "title": "Disk critical at used (%)",
+        "type": "integer",
+        "default": 95,
+        "minimum": 1,
+        "maximum": 100
+      },
+      {
+        "key": "diskBusyFreeGb",
+        "title": "Disk busy at free (GB)",
+        "type": "integer",
+        "default": 25,
+        "minimum": 0,
+        "maximum": 10000,
+        "description": "Zero disables this floor. It applies to volumes larger than twice the floor."
+      },
+      {
+        "key": "diskStrainedFreeGb",
+        "title": "Disk strained at free (GB)",
+        "type": "integer",
+        "default": 15,
+        "minimum": 0,
+        "maximum": 10000,
+        "description": "Zero disables this floor. It applies to volumes larger than twice the floor."
+      },
+      {
+        "key": "diskCriticalFreeGb",
+        "title": "Disk critical at free (GB)",
+        "type": "integer",
+        "default": 8,
+        "minimum": 0,
+        "maximum": 10000,
+        "description": "Zero disables this floor. It applies to volumes larger than twice the floor."
+      },
+      {
+        "key": "diskAlerts",
+        "title": "Alert when disk space runs short",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "sshDisk",
+        "title": "Read disk space over SSH on basic Linux machines",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "sshHostMap",
+        "title": "SSH host aliases",
+        "type": "string",
+        "default": "",
+        "description": "Optional environment name or SSH target ID = OpenSSH alias pairs, separated by commas or new lines.",
+        "maxLength": 4096
       }
     ]
   },

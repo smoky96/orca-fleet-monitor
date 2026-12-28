@@ -252,7 +252,7 @@ describe('Overview | Activity', () => {
     assert.equal(panel.getAttribute('role'), 'tabpanel')
     assert.equal(panel.getAttribute('aria-labelledby'), 'fm-tab-overview')
     assert.equal(tabs[0]!.getAttribute('aria-controls'), panel.getAttribute('id'))
-    assert.deepEqual(panel.childNodes.map((n) => (n as FakeElement).getAttribute('data-key')), ['cpu', 'memory', 'facts:System'])
+    assert.deepEqual(panel.childNodes.map((n) => (n as FakeElement).getAttribute('data-key')), ['cpu', 'memory', 'disk', 'facts:System'])
     assert.equal($(v.root, '.fm-tiles'), null, 'tiles live on Activity, not Overview')
     assert.equal(v.watches.length, 0, 'no process list is asked for on Overview')
   })
@@ -265,7 +265,7 @@ describe('Overview | Activity', () => {
     assert.deepEqual(panel.childNodes.map((n) => (n as FakeElement).getAttribute('data-key')), ['tiles', 'procs-card'])
     assert.equal($(v.root, '#fm-tab-activity')!.getAttribute('aria-selected'), 'true')
     $(v.root, '[data-tab="overview"]')!.click()
-    assert.deepEqual($(v.root, '.fm-sections')!.childNodes.map((n) => (n as FakeElement).getAttribute('data-key')), ['cpu', 'memory', 'facts:System'])
+    assert.deepEqual($(v.root, '.fm-sections')!.childNodes.map((n) => (n as FakeElement).getAttribute('data-key')), ['cpu', 'memory', 'disk', 'facts:System'])
   })
 
   test('arrow keys, Home and End move between the tabs and select at once', () => {
@@ -391,11 +391,11 @@ describe('which disk is which', () => {
     const rows = disks.querySelectorAll('.fm-vol').map((r) => [text($(r, '.fm-vol-label')!), text($(r, '.fm-vol-pct')!), text($(r, '.fm-vol-space')!), r.getAttribute('data-tone')])
     assert.deepEqual(rows, [
       ['Macintosh HD', '41%', '412 / 994 GB', 'ok'],
-      ['Backup', '95%', '1.9 / 2 TB', 'strained']
+      ['Backup', '95%', '1.9 / 2 TB', 'critical']
     ])
     // Each disk is a list item of its own to a screen reader, in a sentence.
     assert.equal($(disks, 'ul')!.getAttribute('aria-hidden'), null)
-    assert.deepEqual(disks.querySelectorAll('.fm-vol .fm-sr').map(text), ['Macintosh HD: 41% used, 412 / 994 GB', 'Backup: 95% used, 1.9 / 2 TB'])
+    assert.deepEqual(disks.querySelectorAll('.fm-vol .fm-sr').map(text), ['Macintosh HD: 41% used, 412 / 994 GB, 582 GB free', 'Backup: 95% used, 1.9 / 2 TB, 100 GB free'])
     assert.match(disks.getAttribute('aria-label') ?? '', /^Disks(: |$)/)
     assert.match($(v.root, '.fm-tiles')!.getAttribute('aria-label') ?? '', /, disks$/)
   })
@@ -458,7 +458,7 @@ describe('tiles', () => {
     assert.equal(text($(disk, '.fm-sub')), '412 / 994 GB')
     assert.equal(text($(disk, '.fm-tile-cap')), 'R 2.1 MB/s · W 640 KB/s')
     assert.equal($(disk, '.fm-ws-bar')!.getAttribute('aria-hidden'), 'true')
-    assert.equal(disk.getAttribute('aria-label'), 'Disk: 41% used, 412 / 994 GB; reading 2.1 MB/s, writing 640 KB/s')
+    assert.equal(disk.getAttribute('aria-label'), 'Disk: 41% used, 412 / 994 GB, 582 GB free; reading 2.1 MB/s, writing 640 KB/s')
     assert.equal(text($(gpu, '.fm-big')), '12%')
     assert.equal(text($(gpu, '.fm-sub')), 'peak 38%')
     assert.equal(text($(battery, '.fm-sub')), 'Charging')
@@ -492,7 +492,7 @@ describe('tiles', () => {
     await activity(v, 'local')
     const [, disk, , battery] = $$(v.root, '.fm-tile') as [FakeElement, FakeElement, FakeElement, FakeElement]
     assert.equal(text($(disk, '.fm-sub')), '1.92 / 2 TB')
-    assert.equal(disk.getAttribute('data-tone'), 'strained')
+    assert.equal(disk.getAttribute('data-tone'), 'critical')
     assert.equal(text($(battery, '.fm-sub')), 'On battery')
     assert.equal(text($(battery, '.fm-tile-cap')), '52m left')
     assert.equal(battery.getAttribute('data-tone'), 'busy')
@@ -999,5 +999,52 @@ describe('numbers', () => {
     ])
     assert.deepEqual([diskSpace(412e9, 994e9), diskSpace(1.42e12, 2e12), diskSpace(1.5e12, 2e12)], ['412 / 994 GB', '1.42 / 2 TB', '1.5 / 2 TB'])
     assert.deepEqual([energyText(48.62), energyText(212.4), energyText(0), energyText(null)], ['48.6', '212', '0.0', '–'])
+  })
+})
+
+describe('disk space on Overview and Activity', () => {
+  const storage = {
+    ...SYSTEM,
+    disk: {
+      ...SYSTEM.disk,
+      volumes: [
+        { name: '/', totalBytes: 269e9, usedBytes: 20e9, main: true },
+        { name: '/work', totalBytes: 30e9, usedBytes: 22e9 }
+      ]
+    }
+  }
+  test('Basic SSH shows the tightest volume, a chart and every volume without opening Activity', () => {
+    const box = basicMac({ system: storage, history: { t: [NOW - 60000, NOW], cpu: [null, null], mem: [40, 41], du: [72, 73.3] } })
+    const v = mount(viewOf([box]))
+    const card = $(v.root, '[data-action="open"]')!
+    assert.match(card.getAttribute('aria-label') ?? '', /Disk · \/work: 8 GB free of 30 GB/)
+    assert.equal($(card, '.fm-disk-strip')?.getAttribute('data-tone'), 'critical')
+    v.handle.show(box.id)
+    const section = $(v.root, '[data-key="disk"]')!
+    assert.deepEqual(section.querySelectorAll('.fm-vol-label').map(text), ['/', '/work'])
+    assert.ok($(section, '.fm-plot svg'))
+    assert.match(text(section), /8 GB free/)
+    assert.equal($(v.root, '[role="tablist"]'), null)
+  })
+  test('missing disk is reported on a card, and showDisk off preserves Activity with custom thresholds', async () => {
+    const basic = mount(viewOf([basicMac()]))
+    assert.match(text(basic.root), /Disk — not reported/)
+    const off = basic
+    off.push(
+      viewOf([local({ system: storage })], {
+        showDisk: false,
+        thresholds: {
+          ...DEFAULT_HEALTH,
+          disk: { percent: { busy: 72, strained: 88, critical: 98 }, freeGb: { busy: 0, strained: 0, critical: 0 } }
+        }
+      })
+    )
+    assert.equal($(off.root, '.fm-disk-strip'), null)
+    off.handle.show('local')
+    assert.equal($(off.root, '[data-key="disk"]'), null)
+    await activity(off, 'local')
+    const work = $(off.root, '[data-key="vol:1"]')!
+    assert.equal(work.getAttribute('data-tone'), 'busy')
+    assert.match(text(work), /8 GB free/)
   })
 })

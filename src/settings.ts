@@ -1,6 +1,10 @@
 // The person's settings (contributes.settings), read defensively: Orca checks types against the
 // manifest, but values can still be out of range or in the wrong order.
 import { DEFAULT_HEALTH, DEFAULT_MEMORY_RULES, orderedThresholds, type HealthSettings, type MemoryRules } from './health.ts'
+import type { HealthThresholds } from './model.ts'
+import { DEFAULT_DISK_HEALTH, diskSettings } from '../panel/disk.mjs'
+export type DiskFreeThresholds = { busy: number; strained: number; critical: number }
+export type DiskHealthSettings = { percent: HealthThresholds; freeGb: DiskFreeThresholds }
 
 export type FleetSettings = {
   fastIntervalMs: number
@@ -14,8 +18,12 @@ export type FleetSettings = {
   /** Read machines on the slow interval while no panel is open (for the status bar). Off, they
    *  are read only while a Fleet Monitor panel is open here; the beacon is not affected. */
   backgroundMonitoring: boolean
-  /** A desktop notification when a machine's memory reaches strained or critical. */
   memoryAlerts: boolean
+  showDisk: boolean
+  diskHealth: DiskHealthSettings
+  diskAlerts: boolean
+  sshDisk: boolean
+  sshHostMap: string
   /** Temperatures in °F in the panel, instead of °C. */
   fahrenheit: boolean
   /** The "Star on GitHub" link at the foot of the overview. */
@@ -33,6 +41,11 @@ export const DEFAULT_SETTINGS: FleetSettings = {
   cliPath: null,
   beacon: true,
   backgroundMonitoring: true,
+  showDisk: true,
+  diskHealth: DEFAULT_DISK_HEALTH,
+  diskAlerts: true,
+  sshDisk: true,
+  sshHostMap: '',
   memoryAlerts: true,
   fahrenheit: false,
   starLink: true,
@@ -76,6 +89,14 @@ export function readSettings(raw: Record<string, unknown> | null | undefined): F
     cliPath,
     beacon: r.beacon !== false,
     backgroundMonitoring: r.backgroundMonitoring !== false,
+    showDisk: r.showDisk !== false,
+    diskHealth: diskSettings({
+      percent: { busy: r.diskBusyPercent, strained: r.diskStrainedPercent, critical: r.diskCriticalPercent },
+      freeGb: { busy: r.diskBusyFreeGb, strained: r.diskStrainedFreeGb, critical: r.diskCriticalFreeGb }
+    }),
+    diskAlerts: r.diskAlerts !== false,
+    sshDisk: r.sshDisk !== false,
+    sshHostMap: typeof r.sshHostMap === 'string' ? r.sshHostMap.slice(0, 4096) : '',
     memoryAlerts: r.memoryAlerts !== false,
     fahrenheit: r.fahrenheit === true,
     starLink: r.starLink !== false,

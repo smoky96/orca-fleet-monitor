@@ -84,6 +84,7 @@ export type DiskReading = {
   usedBytes: number | null
   /** How old the space figures are, in ms; they are read about once a minute. */
   spaceAgeMs?: number
+  volumesAgeMs?: number
   /** Bytes per second read and written, over the time since the previous traffic reading. */
   readBytesPerSec: number | null
   writeBytesPerSec: number | null
@@ -377,6 +378,7 @@ export type HistoryPoint = {
   /** A Mac's disk bytes per second read and written (1.2). */
   dr?: number | null
   dw?: number | null
+  du?: number | null
   /** A Mac's GPU utilisation %, and its battery charge % (1.2). */
   gpu?: number | null
   bat?: number | null
@@ -384,9 +386,9 @@ export type HistoryPoint = {
   cpuEst?: boolean
 }
 
-/** The history keys added in 1.2, each present in columns only when some point has it
+/** Optional history keys, each present in columns only when some point has it
  *  (EXTRA_HISTORY_KEYS in src/history.ts lists them). */
-export type ExtraHistoryKey = 'rx' | 'tx' | 'dr' | 'dw' | 'gpu' | 'bat'
+export type ExtraHistoryKey = 'rx' | 'tx' | 'dr' | 'dw' | 'du' | 'gpu' | 'bat'
 
 /** Column form of a history ring, which is what crosses the panel bridge. `ram` and the 1.2
  *  columns are there only when some point has them. */
@@ -402,11 +404,12 @@ export type HistoryColumns = {
 
 export type HealthThresholds = { busy: number; strained: number; critical: number }
 
-/** `level` is the worse of the CPU and memory levels; each is null when it cannot be judged. */
+/** `level` is the highest level among measured CPU, reliable memory and enabled disk space. */
 export type Health = {
   level: HealthLevel | 'unknown'
   reasons: string[]
   cpu: HealthLevel | null
+  disk?: HealthLevel
   memory: HealthLevel | null
 }
 
@@ -543,7 +546,7 @@ export type CliInfo = {
 /** The person's thresholds, so a panel can colour each metric and core the way health is judged.
  *  `ramUsedBusy`: RAM in use (a Mac's own reading) at which it counts as busy; a panel that is not
  *  sent it (an older worker) takes the default. */
-export type FleetThresholds = { cpu: HealthThresholds; memory: HealthThresholds; ramUsedBusy?: number }
+export type FleetThresholds = { cpu: HealthThresholds; memory: HealthThresholds; ramUsedBusy?: number; disk?: import('./settings.ts').DiskHealthSettings }
 
 export type FleetSnapshot = {
   v: 1
@@ -557,6 +560,7 @@ export type FleetSnapshot = {
   /** Temperatures in °F (the person's setting); °C otherwise. */
   fahrenheit: boolean
   /** The overview's "Star on GitHub" link (the person's setting). */
+  showDisk?: boolean
   starLink: boolean
   /** Rises whenever history older than a post's recent window changes (a back-fill). */
   historyRev: number
@@ -584,6 +588,7 @@ export type FleetUpdate = {
   /** Temperatures in °F (the person's setting); °C otherwise. */
   fahrenheit: boolean
   /** The overview's "Star on GitHub" link (the person's setting). */
+  showDisk?: boolean
   starLink: boolean
   /** A different value from the panel's snapshot means older history changed: re-fetch. */
   historyRev: number

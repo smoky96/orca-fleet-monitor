@@ -645,7 +645,7 @@ export function systemSnapshot(held: HeldSystem, now: number): MacSystem {
       readBytesPerSec: io?.read ?? null,
       writeBytesPerSec: io?.write ?? null,
       ...(io && ioAge! >= 1_000 ? { ioAgeMs: ioAge! } : {}),
-      ...(volumes ? { volumes } : {})
+      ...(volumes ? { volumes, volumesAgeMs: volumesAge! } : {})
     }
   }
   const gpuAge = age(held.gpu, SYSTEM_MAX_AGE.gpuMs)

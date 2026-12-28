@@ -13,6 +13,7 @@
 // sample `FLEET` object (machines with CPU and memory percentages, 30 one-minute history points,
 // per-core groups, top workspaces, facts), with the gaps the live data has made explicit.
 
+import { assessDisk, diskSettings, volumeAssessment } from './disk.mjs'
 import { t } from './i18n.mjs'
 
 export const HEARTBEAT_MS = 5_000
@@ -33,13 +34,22 @@ export function mergeColumns(base, extra, windowMs) {
   const byTime = new Map()
   // Optional columns: `ram`, then the 1.2 ones (network, disk, GPU, battery).
   const optional = ['ram', 'ce', ...EXTRA_HISTORY_KEYS]
+  const diskIndex = 2 + optional.indexOf('du')
   const present = new Set()
   for (const cols of [base, extra]) {
     if (!cols || !Array.isArray(cols.t)) continue
     const columns = optional.map((key) => (Array.isArray(cols[key]) ? cols[key] : null))
     optional.forEach((key, k) => columns[k] && present.add(key))
     for (let i = 0; i < cols.t.length; i += 1) {
-      byTime.set(cols.t[i], [cols.cpu?.[i] ?? null, cols.mem?.[i] ?? null, ...columns.map((c) => c?.[i] ?? null)])
+      const row = [cols.cpu?.[i] ?? null, cols.mem?.[i] ?? null, ...columns.map((c) => c?.[i] ?? null)]
+      const previous = byTime.get(cols.t[i])
+      // Disk-only points may share a timestamp with a real CPU/memory sample.
+      if (previous && row[diskIndex] != null && row[0] === null && row[1] === null) {
+        row.forEach((value, k) => { if (value !== null) previous[k] = value })
+      } else {
+        if (previous && row[diskIndex] == null) row[diskIndex] = previous[diskIndex]
+        byTime.set(cols.t[i], row)
+      }
     }
   }
   const times = [...byTime.keys()].sort((a, b) => a - b)
@@ -58,7 +68,7 @@ export function mergeColumns(base, extra, windowMs) {
 
 /** The history columns 1.2 adds: network bytes per second received and sent, disk bytes per
  *  second read and written, GPU %, battery %. */
-export const EXTRA_HISTORY_KEYS = Object.freeze(['rx', 'tx', 'dr', 'dw', 'gpu', 'bat'])
+export const EXTRA_HISTORY_KEYS = Object.freeze(['rx', 'tx', 'dr', 'dw', 'du', 'gpu', 'bat'])
 
 const emptyColumns = () => ({ t: [], cpu: [], mem: [] })
 
@@ -135,6 +145,7 @@ export function createFleetBinding(orca, options = {}) {
       cli: model.cli,
       thresholds: model.thresholds,
       fahrenheit: model.fahrenheit,
+      showDisk: model.showDisk,
       starLink: model.starLink,
       omitted: model.omitted,
       clockOffsetMs,
@@ -168,6 +179,7 @@ export function createFleetBinding(orca, options = {}) {
       cli: snapshot.cli ?? null,
       thresholds: readThresholds(snapshot.thresholds),
       fahrenheit: snapshot.fahrenheit === true,
+      showDisk: snapshot.showDisk !== false,
       starLink: snapshot.starLink !== false,
       historyRev: typeof snapshot.historyRev === 'number' ? snapshot.historyRev : null,
       run: typeof snapshot.run === 'string' ? snapshot.run : null,
@@ -193,6 +205,7 @@ export function createFleetBinding(orca, options = {}) {
       cli: update.cli ?? model.cli,
       thresholds: update.thresholds ? readThresholds(update.thresholds) : model.thresholds,
       fahrenheit: update.fahrenheit === true,
+      showDisk: update.showDisk ?? model.showDisk,
       starLink: update.starLink !== false,
       order: (update.machines ?? []).map((m) => m.id),
       machines
@@ -537,7 +550,7 @@ function readThresholds(raw) {
     return { busy: values[0], strained: values[1], critical: values[2] }
   }
   const ram = raw && finite(raw.ramUsedBusy) ? Math.min(100, Math.max(1, raw.ramUsedBusy)) : DEFAULT_THRESHOLDS.ramUsedBusy
-  return { cpu: one(raw?.cpu, DEFAULT_THRESHOLDS.cpu), memory: one(raw?.memory, DEFAULT_THRESHOLDS.memory), ramUsedBusy: ram }
+  return { cpu: one(raw?.cpu, DEFAULT_THRESHOLDS.cpu), memory: one(raw?.memory, DEFAULT_THRESHOLDS.memory), ramUsedBusy: ram, disk: diskSettings(raw?.disk) }
 }
 
 /** ok | busy | strained | critical for a percentage, as the worker judges health. */
@@ -957,7 +970,7 @@ export function chartRule(metric, model, thresholds) {
  * or it is not online. Rates are bytes per second; `ageSec` is set only on a figure carried from
  * an earlier read.
  */
-function systemOf(m, history, now) {
+function systemOf(m, history, now, thresholds) {
   const s = m.online === true && m.system && typeof m.system === 'object' ? m.system : null
   const net = s?.net && typeof s.net === 'object' && typeof s.net.iface === 'string' ? s.net : null
   const disk = s?.disk && typeof s.disk === 'object' ? s.disk : null
@@ -969,6 +982,9 @@ function systemOf(m, history, now) {
   const gpuOff = gpuC === null && temp?.gpuOff === true
   const total = disk ? nonNegative(disk.totalBytes) : null
   const used = disk && total !== null && total > 0 ? nonNegative(disk.usedBytes) : null
+  const settings = diskSettings(thresholds.disk)
+  const volumes = volumesOf(disk?.volumes, settings)
+  const tightest = disk && (!disk.volumes?.length || volumes.length) ? assessDisk({ ...disk, volumes }, settings) : null
   return {
     net: net
       ? {
@@ -992,7 +1008,9 @@ function systemOf(m, history, now) {
           ioAgeSec: ageSecOf(disk.ioAgeMs),
           read: seriesOf(history, 'dr', now),
           write: seriesOf(history, 'dw', now),
-          volumes: volumesOf(disk.volumes)
+          volumes, tightest,
+          own: disk ? assessDisk({ ...disk, volumes: [] }, settings) : null,
+          ...seriesOf(history, 'du', now), rule: ruleOf(settings.percent)
         }
       : null,
     gpu: gpu ? { pct: Math.min(100, Math.max(0, gpu.percent)), ageSec: ageSecOf(gpu.ageMs), ...seriesOf(history, 'gpu', now) } : null,
@@ -1023,7 +1041,7 @@ const VOLUME_NAME_MAX = 40
 
 /** A machine's local volumes as the panel shows them: named as plain text on one line, sizes that
  *  make sense, the main one first; at most MAX_VOLUMES. Empty where none are reported. */
-function volumesOf(raw) {
+function volumesOf(raw, settings) {
   if (!Array.isArray(raw)) return []
   const out = []
   for (const v of raw.slice(0, MAX_VOLUMES)) {
@@ -1031,9 +1049,8 @@ function volumesOf(raw) {
     const name = typeof v.name === 'string' ? cleanName(v.name).slice(0, VOLUME_NAME_MAX) : ''
     const total = nonNegative(v.totalBytes)
     const used = nonNegative(v.usedBytes)
-    if (!name || !total || used === null) continue
-    const usedBytes = Math.min(used, total)
-    out.push({ name, totalBytes: total, usedBytes, usedPct: (usedBytes / total) * 100, main: v.main === true })
+    if (!name || !total || used === null || used > total) continue
+    out.push(volumeAssessment({ name, totalBytes: total, usedBytes: used, main: v.main === true }, settings))
   }
   return out.sort((a, b) => Number(b.main) - Number(a.main))
 }
@@ -1183,7 +1200,7 @@ function toMachine(m, thresholds, now, context) {
     // The version of Orca it runs, last known (src/poller.ts reads it); withOrcaParity() adds the rest.
     orcaVersion: versionOf(m.orcaVersion) ? { version: m.orcaVersion, outdated: false, newest: null, newestOn: null } : null,
     lastKnown: { cpuPct: newestCpu?.value ?? cpuPct, memPct: newestMem?.value ?? (memReliable ? memPct : null) },
-    ...systemOf(m, history, now),
+    ...systemOf(m, history, now, thresholds),
     processes: processSummaryOf(m, m.memory && finite(m.memory.total) ? m.memory.total : null, now)
   }
 }
@@ -1200,6 +1217,7 @@ export function toFleet(view, now = Date.now()) {
       error: view?.error ?? null,
       thresholds: readThresholds(null),
       fahrenheit: false,
+      showDisk: true,
       starLink: true,
       cliError: null,
       canStar: false,
@@ -1212,7 +1230,7 @@ export function toFleet(view, now = Date.now()) {
       machines: []
     }
   }
-  const thresholds = view.thresholds ?? readThresholds(null)
+  const thresholds = readThresholds(view.thresholds)
   const raw = (view.machines ?? []).filter((m) => m && m.id)
   const localPlatform = raw.find((m) => m.kind === 'local')?.host?.platform ?? null
   const launcher = LAUNCHERS.includes(view.cli?.launcher) ? view.cli.launcher : localPlatform === 'linux' ? 'orca-ide' : 'orca'
@@ -1226,6 +1244,7 @@ export function toFleet(view, now = Date.now()) {
     error: view.error ?? null,
     thresholds,
     fahrenheit: view.fahrenheit === true,
+    showDisk: view.showDisk !== false,
     starLink: view.starLink !== false,
     cliError,
     canStar: view.cli?.canStar === true,

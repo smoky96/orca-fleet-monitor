@@ -137,7 +137,26 @@ export function topWorkspaces(
   return { byCpu, byMemory }
 }
 
-export type EnvironmentEntry = { id: string; name: string; runtimeId: string | null }
+export type EnvironmentEntry = { id: string; name: string; runtimeId: string | null; sshTargetId?: string; sshTargetGeneration?: number; hostPlatform?: string }
+
+export function isSshAlias(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 128 && !value.startsWith('-') && !/[^A-Za-z0-9._@-]/.test(value)
+}
+
+export type SshTarget = { id: string; alias: string; connected: boolean }
+
+export function parseSshTargets(stdout: string | Envelope): Map<string, SshTarget> {
+  const envelope = typeof stdout === 'string' ? parseEnvelope(stdout) : stdout
+  const targets = new Map<string, SshTarget>()
+  if (!envelope.ok) return targets
+  for (const item of firstEntries(record(envelope.result).hosts, 4096)) {
+    const host = record(item)
+    if (host.kind === 'ssh' && isEnvironmentId(host.id) && isSshAlias(host.name)) {
+      targets.set(host.id, { id: host.id, alias: host.name, connected: host.connected === true })
+    }
+  }
+  return targets
+}
 
 /** Paired Orca servers from `orca environment list --json`, one per runtime, minus this one. */
 export function parseEnvironments(envelope: Envelope, localRuntimeId: string | null = null): EnvironmentEntry[] {
@@ -164,7 +183,13 @@ export function parseEnvironments(envelope: Envelope, localRuntimeId: string | n
     if (runtimeId) {
       seenRuntimes.add(runtimeId)
     }
-    out.push({ id, name: text(e.name, id).trim() || id, runtimeId })
+    const deployment = record(e.orcadDeployment)
+    const generation = deployment.sshTargetGeneration
+    out.push({ id, name: text(e.name, id).trim() || id, runtimeId,
+      ...(isEnvironmentId(deployment.sshTargetId) ? { sshTargetId: deployment.sshTargetId } : {}),
+      ...(typeof generation === 'number' && Number.isSafeInteger(generation) && generation >= 0 ? { sshTargetGeneration: generation } : {}),
+      ...(typeof e.hostPlatform === 'string' && e.hostPlatform.trim() ? { hostPlatform: text(e.hostPlatform.trim(), '', 32).toLowerCase() } : {})
+    })
   }
   return out
 }

@@ -2070,3 +2070,22 @@ body {
     animation: none;
   }
 }
+
+.fm-disk-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+  min-width: 0;
+  padding-top: 6px;
+  font-size: 12px;
+}
+.fm-disk-label { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.fm-disk-strip .fm-disk-label { flex: 1 1 65px; }
+.fm-disk-strip strong, .fm-disk-free { color: var(--fm-tone-text); }
+.fm-disk-strip strong { white-space: nowrap; }
+.fm-disk-strip .fm-ws-bar { flex-basis: 100%; }
+.fm-disk-strip .fm-ws-bar > span { background: var(--fm-tone); }
+.fm-disk-caption { color: var(--fm-muted-fg); font-size: 12px; }
+.fm-vol-row .fm-disk-free { grid-column: 1 / -1; font-size: 12px; }
+.fm-tile-slot:has(.fm-disk-free) { height: auto; min-height: 28px; }

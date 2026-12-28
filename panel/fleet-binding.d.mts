@@ -26,6 +26,7 @@ export type FleetReadyView = {
   /** Temperatures in °F (the person's setting); °C when false or absent. */
   fahrenheit?: boolean
   /** The overview's "Star on GitHub" link; shown when true or absent. */
+  showDisk?: boolean
   starLink?: boolean
   /** Machines the worker left out to fit its answer cap. */
   omitted?: number
@@ -246,10 +247,15 @@ export type DiskModel = {
   read: Series
   write: Series
   /** Every local volume (1.4), the main one first; empty where they are not reported. */
+  tightest: VolumeModel | null
+  own: VolumeModel | null
+  trend: Trend
+  stats: Stats | null
+  rule: ChartRule
   volumes: VolumeModel[]
 }
 /** One local volume: its name as the machine shows it ("Macintosh HD", "/home", "Data (D:)"). */
-export type VolumeModel = { name: string; totalBytes: number; usedBytes: number; usedPct: number; main: boolean }
+export type VolumeModel = import('./disk.mjs').DiskVolume
 export const MAX_VOLUMES: number
 export type GpuModel = { pct: number; ageSec: number | null } & Series
 /** Whole °C. `cpuZone`: the CPU figure is an ACPI thermal zone (Windows). `gpuOff`: the GPU has
@@ -329,7 +335,7 @@ export type ProcessListModel = {
 export const PROCESS_POLL_MS: Readonly<{ local: number; remote: number }>
 export const PROCESS_SORT_KEYS: Readonly<Record<ProcessSortKey, 'asc' | 'desc'>>
 export const MAX_PROCESS_ROWS: number
-export const EXTRA_HISTORY_KEYS: readonly ['rx', 'tx', 'dr', 'dw', 'gpu', 'bat']
+export const EXTRA_HISTORY_KEYS: readonly ['rx', 'tx', 'dr', 'dw', 'du', 'gpu', 'bat']
 export function toProcessList(answer: unknown, options?: { query?: string; sort?: ProcessSortKey; dir?: 'asc' | 'desc' }, now?: number): ProcessListModel
 export function compareProcesses(key: ProcessSortKey, dir: 'asc' | 'desc'): (a: ProcessRowModel, b: ProcessRowModel) => number
 
@@ -340,6 +346,7 @@ export type FleetModel = {
   /** Temperatures in °F (the person's setting); °C otherwise. */
   fahrenheit: boolean
   /** The overview's "Star on GitHub" link (the person's setting). */
+  showDisk: boolean
   starLink: boolean
   /** The CLI cannot be found or run, or listing paired machines with it failed. */
   cliError: string | null

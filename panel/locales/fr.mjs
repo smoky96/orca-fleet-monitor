@@ -273,6 +273,14 @@ export default {
     'view.place': '{name}, position {place} sur {total}',
 
     // --- activity tab and processes (panel/activity.mjs) ----------------------------------------
+    'disk.basicHealth': 'La santé de cette machine dépend de la mémoire et de l’espace disque signalé. La charge moyenne, si elle est disponible, sert à estimer l’utilisation du CPU.',
+    'disk.free': '{free} libres',
+    'disk.of': 'sur {total} · {pct} %',
+    'disk.unreported': 'Disque — aucune donnée',
+    'disk.reasonPct': '{name} : {pct} % ≥ {at} %',
+    'disk.reasonFree': '{name} : {free} libres ≤ {at}',
+    'disk.summary': '{name} : {free} libres sur {total} · {pct} % utilisés',
+    'disk.alertLevel': 'espace disque : {level}',
     'act.startupDisk': 'Disque de démarrage',
     'act.processN': 'Processus {pid}',
     'act.noticeOlder': 'Mettez à jour Fleet Monitor vers la version {version} ou ultérieure sur {name} pour voir ici son réseau, ses disques et ses processus.',

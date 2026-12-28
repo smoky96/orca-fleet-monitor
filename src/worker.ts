@@ -17,6 +17,7 @@ import { ProcessSampler } from './processes.ts'
 import { startFleetMonitor, type FleetMonitor, type MonitorDeps, type ProcessSource } from './monitor.ts'
 import { LocalSampler, realOs, type SystemReader } from './sampler.ts'
 import { osLocales } from './language.ts'
+import { createSshDiskRunner } from './ssh-disk.ts'
 import { createStar } from './star.ts'
 import { PowerShellHost } from './win-host.ts'
 import { WindowsOwners } from './win-owners.ts'
@@ -105,6 +106,7 @@ export function realDeps(): MonitorDeps {
     clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     sampler,
     resolveCli: (override) => resolveCli(workerCliEnvironment(override)),
+    sshRunner: createSshDiskRunner(),
     createRunner: (cliPath) => createProcessRunner(cliPath, { pluginFile: ownFile }),
     localName: () => localMachineName(),
     runId: () => randomBytes(4).toString('hex'),

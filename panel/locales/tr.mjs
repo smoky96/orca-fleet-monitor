@@ -272,6 +272,14 @@ export default {
     'view.place': '{name}, sıra {place}/{total}',
 
     // --- activity tab and processes (panel/activity.mjs) ----------------------------------------
+    'disk.basicHealth': 'Bu makinenin durumu bellek ve bildirilen disk alanına göre belirlenir. Ortalama yük biliniyorsa CPU kullanımı buna göre tahmin edilir.',
+    'disk.free': '{free} boş',
+    'disk.of': 'toplam {total} · %{pct} dolu',
+    'disk.unreported': 'Disk — veri yok',
+    'disk.reasonPct': '{name}: %{pct} ≥ %{at}',
+    'disk.reasonFree': '{name}: {free} boş ≤ {at}',
+    'disk.summary': '{name}: {total} içinde {free} boş · %{pct} dolu',
+    'disk.alertLevel': 'disk alanı: {level}',
     'act.startupDisk': 'Başlangıç diski',
     'act.processN': 'İşlem {pid}',
     'act.noticeOlder': 'Ağ, disk ve işlem bilgilerini burada görmek için {name} üzerindeki Fleet Monitor’ı {version} veya sonraki bir sürüme güncelleyin.',

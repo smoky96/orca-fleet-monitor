@@ -42,7 +42,7 @@ describe('merge', () => {
     const state = mergeMachine({ id: 'local', name: 'This', kind: 'local', now: 1, status: 'online', lastSeenAt: 1, latencyMs: null, error: null, health: DEFAULT_HEALTH, local: localSample({ platform: 'darwin', system: SYSTEM }), processLine: { takenAt: 5 }, lastLargest: { largest: { pid: 9, name: 'big', mem: 7 }, at: 0 } })
     assert.deepEqual(state.system, SYSTEM)
     assert.deepEqual(state.processes, { state: 'full', reason: null, takenAt: 5, largest: { pid: 9, name: 'big', mem: 7 }, largestAt: 0, memAgeMs: 1 })
-    assert.deepEqual(historyPointOf(state, 3), { t: 3, cpu: 42.5, mem: null, rx: 1_234.6, tx: 99, dr: 50, dw: 60, gpu: 33.33, bat: 71.26 })
+    assert.deepEqual(historyPointOf(state, 3), { t: 3, cpu: 42.5, mem: null, du: 40, rx: 1_234.6, tx: 99, dr: 50, dw: 60, gpu: 33.33, bat: 71.26 })
     const linux = mergeMachine({ id: 'local', name: 'This', kind: 'local', now: 1, status: 'online', lastSeenAt: 1, latencyMs: null, error: null, health: DEFAULT_HEALTH, local: localSample() })
     assert.deepEqual(linux.processes, { state: 'full', reason: null, takenAt: null, largest: null, largestAt: null, memAgeMs: null }, 'Linux lists its processes from 1.3')
     assert.equal(linux.system, undefined)

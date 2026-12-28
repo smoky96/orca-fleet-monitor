@@ -1,5 +1,9 @@
 // Health levels from CPU and memory thresholds, and for a Mac from its own memory reading.
-import type { Health, HealthLevel, HealthThresholds, MachineState, MacMemory } from './model.ts'
+import type { DiskReading, Health, HealthLevel, HealthThresholds, MachineState, MacMemory } from './model.ts'
+import type { DiskHealthSettings } from './settings.ts'
+import { assessDisk } from '../panel/disk.mjs'
+export { DEFAULT_DISK_HEALTH, DISK_GB } from '../panel/disk.mjs'
+export { assessDisk }
 import { t } from '../panel/i18n.mjs'
 
 export const HEALTH_ORDER: readonly HealthLevel[] = ['ok', 'busy', 'strained', 'critical']
@@ -140,9 +144,7 @@ function memoryParts(memory: MemoryInput, thresholds: HealthThresholds, rules: M
   return parts
 }
 
-/** The worse of the CPU and memory levels, with the reasons that set it. Only measured CPU is
- *  judged: an estimate from the load average (`source: 'load'`, the basic tier) never sets a
- *  level, so a basic machine is judged on its memory alone. */
+/** Combine measured CPU, reliable memory and optional disk space. CPU estimates never set a level. */
 export function assessHealth(
   input: {
     online: boolean
@@ -150,7 +152,8 @@ export function assessHealth(
     memory: MemoryInput | null
   },
   settings: HealthSettings,
-  rules: MemoryRules = DEFAULT_MEMORY_RULES
+  rules: MemoryRules = DEFAULT_MEMORY_RULES,
+  diskOptions?: { enabled: boolean; disk: DiskReading | null; settings: DiskHealthSettings }
 ): Health {
   if (!input.online) {
     return { level: 'unknown', reasons: ['offline'], cpu: null, memory: null }
@@ -172,12 +175,15 @@ export function assessHealth(
       parts.push(...memoryRules)
     }
   }
+  const volume = diskOptions?.enabled ? assessDisk(diskOptions.disk, diskOptions.settings) : null
+  if (volume) parts.push(volume)
   if (parts.length === 0) {
     return { level: 'unknown', reasons: ['no data yet'], cpu, memory }
   }
   const worst = parts.reduce((a, b) => (rank(b.level) > rank(a.level) ? b : a))
   return {
     level: worst.level,
+    ...(volume ? { disk: volume.level } : {}),
     reasons: parts.filter((p) => p.level === worst.level && p.reason).map((p) => p.reason),
     cpu,
     memory

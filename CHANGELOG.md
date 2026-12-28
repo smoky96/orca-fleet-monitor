@@ -2,6 +2,12 @@
 
 Each release's notes. Releases before 1.4.0 have theirs on the [releases page](https://github.com/mswdev/orca-fleet-monitor/releases).
 
+## 1.7.0
+
+- Overview shows the tightest volume, available space and a 30-minute usage chart. The detail and Activity views show each volume’s free space and health colour.
+- Disk usage and free-space thresholds contribute to machine health and the status bar. Disk alerts notify on a critical sample or two consecutive strained samples. Settings control display, thresholds and notifications.
+- Paired Basic Linux machines can report writable local volumes through their configured SSH target. The read-only collector verifies OpenSSH aliases, limits concurrency, backs off after failures and expires stale readings.
+
 ## 1.6.1
 
 Fleet Monitor in every language Orca comes in.

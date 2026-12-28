@@ -10,6 +10,7 @@
 // - A machine that stops answering while its memory is elevated says so, with its last reading.
 // - At most 6 notifications an hour per machine, with room always kept for a critical alert and for
 //   "stopped answering".
+import { diskSize, type DiskVolume } from '../panel/disk.mjs'
 import { neutralizeBidi } from './bounds.ts'
 import { gbText, memoryReasons, rank, type HealthSettings, type MemoryRules } from './health.ts'
 import type { HealthLevel, LostReading, MachineState } from './model.ts'
@@ -109,6 +110,44 @@ export function oneLine(text: string): string {
 
 const plainName = (name: string, id: string): string => clip(oneLine(name) || oneLine(id) || t('alert.someMachine'), NAME_MAX)
 
+function newTrack(): Track {
+  return { strainedRun: 0, criticalRun: 0, lastStrainedAt: null, alerted: null, calmSince: null, lastAt: null, lastCriticalAt: null, sent: [], heldBackAt: null, lastLost: null }
+}
+
+function nextEpisode(track: Track, level: HealthLevel, sampleAt: number, now: number, maxGap: number): { held: AlertLevel; kind: AlertKind } | null {
+  const at = Math.max(track.lastAt ?? Number.NEGATIVE_INFINITY, sampleAt)
+  track.lastAt = at
+  if (level === 'strained' || level === 'critical') {
+    if (track.lastStrainedAt !== null && at - track.lastStrainedAt > maxGap) {
+      track.strainedRun = 0
+      track.criticalRun = 0
+    }
+    track.strainedRun += 1
+    track.criticalRun = level === 'critical' ? track.criticalRun + 1 : 0
+    track.lastStrainedAt = at
+    track.calmSince = null
+  } else {
+    track.strainedRun = 0
+    track.criticalRun = 0
+    track.lastStrainedAt = null
+    if (track.alerted !== null) {
+      track.calmSince ??= at
+      if (at - track.calmSince >= ALERT_REARM_MS) {
+        track.alerted = null
+        track.calmSince = null
+      }
+    }
+  }
+  const held: AlertLevel | null =
+    track.criticalRun >= CRITICAL_CONFIRM_READINGS ? 'critical' : track.strainedRun >= ALERT_CONFIRM_READINGS ? 'strained' : null
+  if (held === null) return null
+  let kind: AlertKind
+  if (track.alerted === null || rank(held) > rank(track.alerted)) kind = held
+  else if (held === 'critical' && track.lastCriticalAt !== null && now - track.lastCriticalAt >= CRITICAL_REMIND_MS) kind = 'reminder'
+  else return null
+  return { held, kind }
+}
+
 export class MemoryAlerts {
   private readonly deps: AlertDeps
   private readonly tracks = new Map<string, Track>()
@@ -123,37 +162,10 @@ export class MemoryAlerts {
     const level = reading.level
     if (level === null) return null
     const track = this.track(reading.id)
-    const at = Math.max(track.lastAt ?? Number.NEGATIVE_INFINITY, reading.at)
-    track.lastAt = at
-    if (level === 'strained' || level === 'critical') {
-      if (track.lastStrainedAt !== null && at - track.lastStrainedAt > RUN_GAP_MS) {
-        track.strainedRun = 0
-        track.criticalRun = 0
-      }
-      track.strainedRun += 1
-      track.criticalRun = level === 'critical' ? track.criticalRun + 1 : 0
-      track.lastStrainedAt = at
-      track.calmSince = null
-    } else {
-      track.strainedRun = 0
-      track.criticalRun = 0
-      track.lastStrainedAt = null
-      if (track.alerted !== null) {
-        track.calmSince ??= at
-        if (at - track.calmSince >= ALERT_REARM_MS) {
-          track.alerted = null
-          track.calmSince = null
-        }
-      }
-    }
-    const held: AlertLevel | null =
-      track.criticalRun >= CRITICAL_CONFIRM_READINGS ? 'critical' : track.strainedRun >= ALERT_CONFIRM_READINGS ? 'strained' : null
-    if (held === null) return null
     const now = this.deps.now()
-    let kind: AlertKind
-    if (track.alerted === null || rank(held) > rank(track.alerted)) kind = held
-    else if (held === 'critical' && track.lastCriticalAt !== null && now - track.lastCriticalAt >= CRITICAL_REMIND_MS) kind = 'reminder'
-    else return null
+    const episode = nextEpisode(track, level, reading.at, now, RUN_GAP_MS)
+    if (!episode) return null
+    const { held, kind } = episode
     if (!this.deps.enabled()) return null
     if (!this.allowed(track, kind, now, reading.name, reading.id)) return null
     track.alerted = held
@@ -215,7 +227,7 @@ export class MemoryAlerts {
   private track(id: string): Track {
     let track = this.tracks.get(id)
     if (!track) {
-      track = { strainedRun: 0, criticalRun: 0, lastStrainedAt: null, alerted: null, calmSince: null, lastAt: null, lastCriticalAt: null, sent: [], heldBackAt: null, lastLost: null }
+      track = newTrack()
       this.tracks.set(id, track)
     }
     return track
@@ -290,4 +302,35 @@ function agoText(ms: number): string {
   if (s < 90) return t('unit.seconds', { n: s })
   const min = Math.round(s / 60)
   return min < 90 ? t('unit.minutes', { n: min }) : t('unit.hours', { n: Math.round(min / 60) })
+}
+
+export const DISK_RUN_GAP_MS = 3 * 60_000
+export type DiskSample = { id: string; name: string; at: number; volume: DiskVolume }
+
+export class DiskAlerts {
+  private tracks = new Map<string, Track>()
+  private deps: Pick<AlertDeps, 'now' | 'enabled'>
+  constructor(deps: Pick<AlertDeps, 'now' | 'enabled'>) { this.deps = deps }
+
+  forget(id: string): void { this.tracks.delete(id) }
+
+  observe({ id, name, at, volume }: DiskSample): AlertNotice | null {
+    if (!this.deps.enabled()) return null
+    const track = this.tracks.get(id) ?? newTrack()
+    this.tracks.set(id, track)
+    if (track.lastAt !== null && at <= track.lastAt) return null
+    const now = this.deps.now()
+    const episode = nextEpisode(track, volume.level, at, now, DISK_RUN_GAP_MS)
+    if (!episode) return null
+    const { held, kind } = episode
+    track.sent = track.sent.filter((s) => now - s.at < ALERT_CAP.windowMs)
+    const strained = track.sent.filter((s) => s.kind === 'strained').length
+    if (track.sent.length >= ALERT_CAP.total || (kind === 'strained' ? strained >= ALERT_CAP.strained : track.sent.length - strained >= ALERT_CAP.critical)) return null
+    track.alerted = held
+    if (held === 'critical') track.lastCriticalAt = now
+    track.sent.push({ at: now, kind })
+    const title = t('alert.title', { name: plainName(name, id), headline: t('disk.alertLevel', { level: t('level.' + held) }) })
+    const body = t('disk.summary', { name: volume.name, free: diskSize(volume.freeBytes), total: diskSize(volume.totalBytes), pct: Math.round(volume.usedPct) })
+    return { id, name, level: held, kind, title: clip(oneLine(title), TITLE_MAX), body: clip(oneLine((kind === 'reminder' ? t('alert.still') + ' ' : '') + body), BODY_MAX) }
+  }
 }

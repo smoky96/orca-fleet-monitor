@@ -4,6 +4,7 @@
 // activity.mjs. Untrusted text (machine, workspace, process and error text) only ever becomes
 // text nodes or attribute values; see dom.mjs.
 import {
+  diskSpace,
   arrangeRows,
   FIRST_ROWS,
   matchesSpoken,
@@ -17,6 +18,7 @@ import {
   tilesSection,
   toActivityModel
 } from './activity.mjs'
+import { diskSize } from './disk.mjs'
 import { chartSlot, createCharts } from './chart-view.mjs'
 import { frameOf } from './charts.mjs'
 import { copyText, h, morphChildren, s, selectText } from './dom.mjs'
@@ -270,7 +272,39 @@ function lostNote(tagName, className, m, now) {
 }
 
 /** `now` is the worker's clock, as the card's own "Last seen" text uses. */
-function cardAria(m, now) {
+function diskWords(v) {
+  return t('disk.summary', { name: v.name, free: diskSize(v.freeBytes), total: diskSize(v.totalBytes), pct: pct(v.usedPct) })
+}
+
+function diskBar(v) {
+  return h('span', { class: 'fm-ws-bar', 'aria-hidden': 'true' }, h('span', { style: { width: v.usedPct + '%' } }))
+}
+
+function diskStrip(disk) {
+  const v = disk?.tightest
+  if (!v) return h('span', { class: 'fm-disk-strip fm-note' }, t('disk.unreported'))
+  return h('span', { class: 'fm-disk-strip', data: { tone: v.tone } },
+    h('span', { class: 'fm-disk-label', title: v.name }, t('act.disk') + ' · ' + v.name),
+    h('strong', {}, t('disk.free', { free: diskSize(v.freeBytes) })),
+    h('span', { class: 'fm-disk-caption' }, t('disk.of', { total: diskSize(v.totalBytes), pct: pct(v.usedPct) })), diskBar(v))
+}
+
+function diskSection(disk, now) {
+  const v = disk.tightest
+  const label = t('act.disk')
+  return h('section', { class: 'fm-section', 'aria-label': label, 'data-key': 'disk', data: { tone: v.tone } },
+    h('h2', {}, label), h('div', { class: 'fm-disk-label', title: v.name }, v.name),
+    h('div', { class: 'fm-reading' }, h('strong', {}, t('disk.free', { free: diskSize(v.freeBytes) }))),
+    h('p', { class: 'fm-disk-caption' }, t('disk.of', { total: diskSize(v.totalBytes), pct: pct(v.usedPct) }) + ' · ' + statsText(disk.stats)),
+    chart({ ...disk, pct: v.usedPct }, label, chartLabel(label, v.usedPct, disk.stats), now, 'chart:disk'),
+    h('ul', { class: 'fm-vols' }, (disk.volumes.length ? disk.volumes : [v]).map((vol) =>
+      h('li', { class: 'fm-vol', data: { tone: vol.tone } },
+        h('span', { class: 'fm-vol-row' }, h('span', { class: 'fm-vol-label', title: vol.name }, vol.name),
+          h('strong', { class: 'fm-vol-pct' }, pct(vol.usedPct) + '%'), h('span', { class: 'fm-vol-space' }, diskSpace(vol.usedBytes, vol.totalBytes)),
+          h('span', { class: 'fm-disk-free' }, t('disk.free', { free: diskSize(vol.freeBytes) }))), diskBar(vol)))))
+}
+
+function cardAria(m, now, showDisk) {
   if (m.status === 'connecting') return t('view.aria.connecting', { name: m.name })
   const lost = m.lost
     ? m.lost.lastReadingAt === null
@@ -288,7 +322,7 @@ function cardAria(m, now) {
     : m.cpu.pct === null
       ? t('view.aria.cpuUnknown')
       : t('view.aria.cpu', { pct: pct(m.cpu.pct) })
-  const mem = memAria(m)
+  const mem = memAria(m) + (showDisk ? t('punct.comma') + (m.disk?.tightest ? t('act.disk') + ' · ' + diskWords(m.disk.tightest) : t('disk.unreported')) : '')
   const why = m.reasons.length > 0 ? t('view.aria.why', { why: joinReasons(m.reasons) }) : ''
   const outdated = m.fleetMonitor?.outdated ? t('view.aria.outdated') : ''
   const o = m.orcaVersion
@@ -333,7 +367,7 @@ function skeletonMetrics() {
 
 /** `drag`: whether this card is the one lifted, and whether there are others to move it among
  *  (a lifted card follows the pointer, so it never slides like the rest). */
-function card(m, now, drag = { lifted: false, movable: false }) {
+function card(m, now, showDisk, drag = { lifted: false, movable: false }) {
   const props = {
     type: 'button',
     'data-key': `card:${m.id}`,
@@ -341,7 +375,7 @@ function card(m, now, drag = { lifted: false, movable: false }) {
     'data-dragging': drag.lifted ? '' : null,
     'data-action': 'open',
     'data-id': m.id,
-    'aria-label': cardAria(m, now),
+    'aria-label': cardAria(m, now, showDisk),
     'aria-keyshortcuts': drag.movable ? 'Alt+ArrowUp Alt+ArrowDown Alt+ArrowLeft Alt+ArrowRight' : null
   }
   if (m.status === 'connecting') {
@@ -384,6 +418,7 @@ function card(m, now, drag = { lifted: false, movable: false }) {
       metric('CPU', m.cpu.pct, m.cpu.estimated ? (m.cpu.pct === null ? t('view.noEstimate') : t('view.estimate')) : coresText(m), m.cpu.tone, spark(m.cpu, now, 'spark:cpu')),
       metric(m.mem.label, m.mem.reliable ? m.mem.pct : null, memSub(m, false), m.mem.tone, spark(m.mem, now, 'spark:mem'), pressureMarker(m))
     ),
+    showDisk ? diskStrip(m.disk) : null,
     cardOrca(m)
   )
 }
@@ -455,7 +490,7 @@ function overview(fleet, ui, now) {
   // In the person's order: the one being dragged, else the one kept (reorder.mjs).
   const movable = fleet.machines.length > 1
   const machines = inOrder(fleet.machines, ui.drag?.order ?? ui.order)
-  nodes.push(h('div', { class: 'fm-grid', 'data-key': 'grid' }, machines.map((m) => card(m, now, { lifted: ui.drag?.id === m.id, movable }))))
+  nodes.push(h('div', { class: 'fm-grid', 'data-key': 'grid' }, machines.map((m) => card(m, now, fleet.showDisk, { lifted: ui.drag?.id === m.id, movable }))))
   // Where a moved card went, for screen readers; present before any move, so the change is heard.
   nodes.push(h('p', { class: 'fm-sr', role: 'status', 'aria-live': 'polite', 'data-key': 'order-status' }, ui.orderSpoken))
   if (fleet.remotes === 0) nodes.push(fleet.cliError ? cliProblemBlock(fleet) : emptyBlock())
@@ -637,23 +672,23 @@ function cores(groups) {
   )
 }
 
-function estimateNote(m) {
+function estimateNote(m, showDisk) {
   if (!m.cpu.estimated) return null
   return h(
     'p',
     { class: 'fm-note' },
-    m.cpu.pct === null ? t('view.estimateNote.none') : t('view.estimateNote.load')
+    showDisk && m.disk?.tightest ? t('disk.basicHealth') : m.cpu.pct === null ? t('view.estimateNote.none') : t('view.estimateNote.load')
   )
 }
 
-function cpuSection(m, now) {
+function cpuSection(m, now, showDisk) {
   const sub = [coresText(m), m.cpu.estimated ? (m.cpu.pct === null ? t('view.noEstimate') : t('view.estimate')) : ''].filter(Boolean).join(' · ')
   return h(
     'section',
     { class: 'fm-section', data: { tone: m.cpu.tone }, 'aria-label': 'CPU', 'data-key': 'cpu' },
     h('div', { class: 'fm-section-head' }, h('h2', {}, 'CPU'), sub ? h('span', { class: 'fm-sub' }, sub) : null),
     h('div', { class: 'fm-reading' }, big(m.cpu.pct, true), h('span', { class: 'fm-sub' }, statsText(m.cpu.stats))),
-    estimateNote(m),
+    estimateNote(m, showDisk),
     chart(m.cpu, m.cpu.estimated ? t('view.cpuEstimate') : 'CPU', chartLabel(m.cpu.estimated ? t('view.cpuEstimate') : 'CPU', m.cpu.pct, m.cpu.stats), now, 'chart:cpu'),
     m.cpu.groups
       ? cores(m.cpu.groups)
@@ -1002,7 +1037,7 @@ function activitySections(m, act, ui, now, list) {
   return sections.filter(Boolean)
 }
 
-function detail(m, ui, now, act, list, fahrenheit) {
+function detail(m, ui, now, act, list, fahrenheit, showDisk) {
   const sections = []
   const tab = act?.tabs ? ui.tab : 'overview'
   // Out of date here: said first on either tab, with the command that updates it.
@@ -1022,7 +1057,8 @@ function detail(m, ui, now, act, list, fahrenheit) {
   } else {
     if (m.lost) sections.push(lostSection(m, now))
     if (warning) sections.push(warning)
-    sections.push(cpuSection(m, now), memorySection(m, now, act?.suggest ?? null))
+    sections.push(cpuSection(m, now, showDisk), memorySection(m, now, act?.suggest ?? null))
+    if (showDisk && m.disk?.tightest) sections.push(diskSection(m.disk, now))
     if (m.workspaces.length > 0) sections.push(workspacesSection(m))
     if (m.install) sections.push(installRow(m, ui))
     const facts = systemFacts(m, fahrenheit)
@@ -1205,7 +1241,7 @@ export function mountFleetView(
     screen = next
     if (same) motion.measure(root)
     root.dataset.screen = machine ? 'detail' : 'overview'
-    morphChildren(root, machine ? detail(machine, ui, workerAt, act, list, fleet.fahrenheit) : overview(fleet, ui, workerAt))
+    morphChildren(root, machine ? detail(machine, ui, workerAt, act, list, fleet.fahrenheit, fleet.showDisk) : overview(fleet, ui, workerAt))
     charts.sync(root)
     motion.settle(root, { moved: same })
     syncFields()

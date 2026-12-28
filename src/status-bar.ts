@@ -1,5 +1,7 @@
 // The one status bar item: the machine that most needs attention. A machine that stopped answering
 // while its memory was elevated (`lost`) comes first: it may have run out of memory.
+import { assessDisk, diskSize } from '../panel/disk.mjs'
+import type { DiskHealthSettings } from './settings.ts'
 import { gbText, isMeasuredCpu, rank, worstMachine } from './health.ts'
 import { lostLevel } from './merge.ts'
 import type { MachineState } from './model.ts'
@@ -17,6 +19,8 @@ export type StatusBarView = {
 export type StatusBarOptions = {
   /** Background monitoring is off and no panel is open: paired machines are not being read, so
    *  their last readings would be stale. Only this computer is summed up. */
+  showDisk?: boolean
+  diskHealth?: DiskHealthSettings
   remotesPaused?: boolean
 }
 
@@ -85,12 +89,14 @@ export function statusBarView(all: readonly MachineState[], options: StatusBarOp
   let text: string
   let tone: StatusBarView['tone']
   let named: MachineState | null = null
-  if (lost && (!worst || worst.lost || rank(lostLevel(lost.lost!)) >= rank(level))) {
+  const diskAlone = worst && options.showDisk !== false && worst.health.disk === level && rank(worst.health.cpu ?? 'unknown') < rank(level) && rank(worst.health.memory ?? 'unknown') < rank(level)
+  if (lost && (!worst || worst.lost || diskAlone || rank(lostLevel(lost.lost!)) >= rank(level))) {
     named = lost
     text = t('status.named', { name: clip(lost.name, 24), what: lostWords(lost) })
     tone = 'danger'
   } else if (worst && rank(level) > rank('ok')) {
     text = t(memoryCause(worst) ? 'status.namedMemory' : 'status.named', { name: clip(worst.name, 24), what: t(`level.${level}`) })
+    if (diskAlone) text += ' · ' + t('act.disk')
     tone = level === 'critical' ? 'danger' : level === 'strained' ? 'warning' : 'accent'
   } else {
     text = t('status.allOk', { count: online.length })
@@ -103,12 +109,14 @@ export function statusBarView(all: readonly MachineState[], options: StatusBarOp
   }
   const lines = machines.map((m) => {
     const name = clip(m.name, 64)
+    const disk = m.online && options.showDisk !== false ? assessDisk(m.system?.disk, options.diskHealth) : null
+    const suffix = disk ? ' · ' + t('act.disk') + ' · ' + disk.name + ' · ' + t('disk.free', { free: diskSize(disk.freeBytes) }) + ' (' + Math.round(disk.usedPct) + '%)' : ''
     if (m.lost) {
       const now = m.online ? t('status.lineNow', { cpu: cpuText(m), mem: memoryText(m) }) : ''
-      return t('status.lineLost', { name, what: lostWords(m), summary: m.lost.summary, now })
+      return t('status.lineLost', { name, what: lostWords(m), summary: m.lost.summary, now }) + suffix
     }
     if (!m.online) return t('status.lineState', { name, state: t(`state.${m.status}`) })
-    return t('status.line', { name, level: levelText(m), cpu: cpuText(m), mem: memoryText(m) })
+    return t('status.line', { name, level: levelText(m), cpu: cpuText(m), mem: memoryText(m) }) + suffix
   })
   const paused = all.length > machines.length
   if (paused) lines.push(t('status.paused'))

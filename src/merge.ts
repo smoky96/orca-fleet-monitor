@@ -1,9 +1,11 @@
 // Merges what we know about one machine (local sample, Orca diagnostics, remote beacon) into
 // the single model the panel and status bar read.
-import { assessHealth, macFiguresFresh, rank, type HealthSettings, type MemoryRules } from './health.ts'
+import type { DiskHealthSettings } from './settings.ts'
+import { assessDisk, DEFAULT_DISK_HEALTH, assessHealth, macFiguresFresh, rank, type HealthSettings, type MemoryRules } from './health.ts'
 import type {
   BeaconRecord,
   BeaconState,
+  DiskReading,
   DiagnosticsSample,
   HistoryPoint,
   LocalSample,
@@ -45,6 +47,9 @@ export type MergeInput = {
   } | null
   /** The reading that carries its memory stopped arriving while memory was elevated. */
   lost?: LostReading | null
+  sshDisk?: DiskReading | null
+  showDisk?: boolean
+  diskHealth?: DiskHealthSettings
   health: HealthSettings
   /** RAM used busy threshold, for a machine that reports RAM in use; the default when absent. */
   memoryRules?: MemoryRules
@@ -240,10 +245,10 @@ export function mergeMachine(input: MergeInput): MachineState {
   }
   // Network, disk, GPU and battery: this computer's sampler, or a fresh beacon from a machine
   // whose Fleet Monitor reads them (1.2 on a Mac, 1.3 on Linux and Windows).
-  const system = local ? (local.system ?? null) : fresh ? (fresh.system ?? null) : null
+  const system = local ? (local.system ?? null) : fresh ? (fresh.system ?? null) : online && input.sshDisk ? { disk: input.sshDisk, net: null, gpu: null, battery: null } : null
   if (system) state.system = system
   state.processes = processAvailability(input, fresh)
-  state.health = assessHealth({ online, cpu, memory }, input.health, input.memoryRules)
+  state.health = assessHealth({ online, cpu, memory }, input.health, input.memoryRules, { enabled: input.showDisk !== false, disk: system?.disk ?? null, settings: input.diskHealth ?? DEFAULT_DISK_HEALTH })
   const lost = input.kind === 'remote' ? (input.lost ?? null) : null
   if (lost) {
     state.lost = lost
@@ -339,7 +344,7 @@ function remoteVersionOf(latest: BeaconRecord | null): { version?: string | null
 /** The history point a merged state contributes; memory only when it can be trusted. `mem` is
  *  memory pressure (or Orca's figure); `ram` is RAM in use, only where a Mac reported it; the 1.2
  *  fields only where a Mac reported its network, disk, GPU or battery. */
-export function historyPointOf(state: MachineState, t: number): HistoryPoint | null {
+export function historyPointOf(state: MachineState, t: number, settings = DEFAULT_DISK_HEALTH): HistoryPoint | null {
   if (!state.online) return null
   const memory = state.memory && state.memory.reliable ? state.memory : null
   const used = memory?.kind === 'used'
@@ -347,11 +352,12 @@ export function historyPointOf(state: MachineState, t: number): HistoryPoint | n
   // RAM in use carried over failed reads for too long to be judged is not a reading of that moment:
   // it stays out of history, so a chart never colours it as a level health did not give it.
   const ram = used && macFiguresFresh(memory!.mac).ram ? memory!.percent : null
-  if (state.cpu.percent === null && mem === null && ram === null) return null
+  const disk = assessDisk(state.system?.disk, settings)
+  if (!disk && state.cpu.percent === null && mem === null && ram === null) return null
   const base: HistoryPoint = ram === null ? { t, cpu: state.cpu.percent, mem } : { t, cpu: state.cpu.percent, mem, ram }
   // An estimate is marked, so a chart drawn once the machine is measured can leave it out.
   if (state.cpu.source === 'load' && state.cpu.percent !== null) base.cpuEst = true
-  return { ...base, ...systemPointOf(state.system) }
+  return { ...base, ...systemPointOf(state.system), ...(disk ? { du: Math.round(disk.usedPct * 10) / 10 } : {}) }
 }
 
 /** Memory from a beacon itself, when it can be trusted: a Mac's own pressure reading (1.1), or
@@ -368,11 +374,12 @@ export function beaconRamPercent(r: BeaconRecord): number | null {
 }
 
 /** A history point from an older beacon, on the local clock (`offsetMs` = remote minus local). */
-export function beaconPoint(r: BeaconRecord, offsetMs: number, fallbackMem: number | null = null): HistoryPoint {
+export function beaconPoint(r: BeaconRecord, offsetMs: number, fallbackMem: number | null = null, settings = DEFAULT_DISK_HEALTH): HistoryPoint {
   const ram = beaconRamPercent(r)
   const mem = beaconMemoryPercent(r) ?? fallbackMem
   const base: HistoryPoint = ram === null ? { t: r.t - offsetMs, cpu: r.cpu, mem } : { t: r.t - offsetMs, cpu: r.cpu, mem, ram }
-  return { ...base, ...systemPointOf(r.system) }
+  const disk = assessDisk(r.system?.disk, settings)
+  return { ...base, ...systemPointOf(r.system), ...(disk ? { du: Math.round(disk.usedPct * 10) / 10 } : {}) }
 }
 
 /** Older beacons as history points on the local clock (`offsetMs` = remote minus local). */

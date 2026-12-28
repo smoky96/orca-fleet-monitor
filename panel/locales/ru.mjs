@@ -279,6 +279,14 @@ export default {
     'view.place': '{name}, позиция {place} из {total}',
 
     // --- activity tab and processes (panel/activity.mjs) ----------------------------------------
+    'disk.basicHealth': 'Состояние машины определяется по памяти и полученным данным о диске. Если известна средняя нагрузка, по ней оценивается использование CPU.',
+    'disk.free': 'Свободно {free}',
+    'disk.of': 'из {total} · занято {pct}%',
+    'disk.unreported': 'Диск — нет данных',
+    'disk.reasonPct': '{name}: занято {pct}% ≥ {at}%',
+    'disk.reasonFree': '{name}: свободно {free} ≤ {at}',
+    'disk.summary': '{name}: свободно {free} из {total} · занято {pct}%',
+    'disk.alertLevel': 'место на диске: {level}',
     'act.startupDisk': 'Загрузочный диск',
     'act.processN': 'Процесс {pid}',
     'act.noticeOlder': 'Обновите Fleet Monitor на {name} до версии {version} или новее, чтобы видеть здесь сеть, диски и процессы этой машины.',

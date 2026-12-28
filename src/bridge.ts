@@ -144,6 +144,7 @@ export type BridgeDeps = {
   now: () => number
   cli: () => CliInfo
   /** The person's CPU and memory thresholds, and RAM in use's; the defaults when not given. */
+  showDisk?: () => boolean
   thresholds?: () => FleetThresholds
   /** Whether the person reads temperatures in °F; °C when not given. */
   fahrenheit?: () => boolean
@@ -187,6 +188,7 @@ export class PanelBridge {
       intervalMs: this.deps.source.intervalMs(),
       historyWindowMs: HISTORY_WINDOW_MS,
       cli: plainJson(this.deps.cli()) as unknown as CliInfo,
+      showDisk: this.deps.showDisk?.() !== false,
       thresholds: plainJson(this.thresholds()) as unknown as FleetThresholds,
       fahrenheit: this.deps.fahrenheit?.() === true,
       starLink: this.deps.starLink?.() !== false,
@@ -264,6 +266,7 @@ export class PanelBridge {
       mode: this.deps.source.mode(),
       intervalMs: this.deps.source.intervalMs(),
       cli: plainJson(this.deps.cli()) as unknown as CliInfo,
+      showDisk: this.deps.showDisk?.() !== false,
       thresholds: plainJson(this.thresholds()) as unknown as FleetThresholds,
       fahrenheit: this.deps.fahrenheit?.() === true,
       starLink: this.deps.starLink?.() !== false,
@@ -274,7 +277,11 @@ export class PanelBridge {
     const cap = this.deps.postMaxBytes ?? POST_MAX_BYTES
     const recent = plainJson(appended) as Record<string, HistoryColumns>
     let update: FleetUpdate = { ...base, machines: states, appended: recent }
-    const size = estimateCloneBytes(update)
+    let size = estimateCloneBytes(update)
+    if (size > cap && Object.values(recent).some((columns) => columns.du)) {
+      for (const columns of Object.values(recent)) delete columns.du
+      size = estimateCloneBytes(update)
+    }
     if (size > cap) {
       // Too much detail for one post: the bulkiest machines go without theirs (the panel keeps
       // what it has for them), the rest keep it; failing that, a resync.

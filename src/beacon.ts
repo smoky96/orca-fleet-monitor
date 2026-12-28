@@ -68,7 +68,7 @@ type WireNet = { i: string; r?: number; t?: number; a?: number }
 /** `dk`: the main volume's size (`s`) and used bytes (`u`), with their age (`sa`, ms); bytes per
  *  second read (`r`) and written (`w`) over every disk, with their age (`ia`, ms); and (1.4) every
  *  local volume (`v`): [name, size, used, 1 for the main one else 0], the main one first. */
-type WireDisk = { s?: number; u?: number; sa?: number; r?: number; w?: number; ia?: number; v?: [string, number, number, 0 | 1][] }
+type WireDisk = { s?: number; u?: number; sa?: number; va?: number; r?: number; w?: number; ia?: number; v?: [string, number, number, 0 | 1][] }
 /** `gp`: GPU utilisation % (`u`) and its age (`a`, ms). */
 type WireGpu = { u: number; a?: number }
 /** `tp`: CPU (`c`) and GPU (`g`) temperature in whole °C; `z` 1 when the CPU figure is an ACPI
@@ -128,6 +128,7 @@ function encodeSystem(system: MacSystem | null | undefined): Pick<Wire, 'nw' | '
       ...opt('s', disk.totalBytes),
       ...opt('u', disk.usedBytes),
       ...opt('sa', disk.spaceAgeMs),
+      ...opt('va', disk.volumesAgeMs),
       ...opt('r', disk.readBytesPerSec),
       ...opt('w', disk.writeBytesPerSec),
       ...opt('ia', disk.ioAgeMs),
@@ -205,6 +206,7 @@ function decodeSystem(w: Record<string, unknown>): MacSystem | null {
     const total = within(dk.s, 1, MAX_VOLUME_BYTES)
     const used = total === null ? null : within(dk.u, 0, total)
     const spaceAge = ageOf(dk.sa)
+    const volumesAge = ageOf(dk.va)
     const ioAge = ageOf(dk.ia)
     const read = within(dk.r, 0, MAX_RATE)
     const write = within(dk.w, 0, MAX_RATE)
@@ -217,7 +219,7 @@ function decodeSystem(w: Record<string, unknown>): MacSystem | null {
         readBytesPerSec: read,
         writeBytesPerSec: write,
         ...((read !== null || write !== null) && ioAge !== undefined ? { ioAgeMs: ioAge } : {}),
-        ...(volumes ? { volumes } : {})
+        ...(volumes ? { volumes, ...(volumesAge !== undefined ? { volumesAgeMs: volumesAge } : {}) } : {})
       }
     }
   }

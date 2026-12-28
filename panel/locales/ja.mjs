@@ -269,6 +269,14 @@ export default {
     'view.place': '{name}、{total} 台中 {place} 番目',
 
     // --- activity tab and processes (panel/activity.mjs) ----------------------------------------
+    'disk.basicHealth': 'このマシンの状態はメモリと報告されたディスク容量で判定します。CPU 使用率はロードアベレージがある場合に推定します。',
+    'disk.free': '空き {free}',
+    'disk.of': '合計 {total} · 使用率 {pct}%',
+    'disk.unreported': 'ディスク — データなし',
+    'disk.reasonPct': '{name} 使用率 {pct}% ≥ {at}%',
+    'disk.reasonFree': '{name} 空き {free} ≤ {at}',
+    'disk.summary': '{name}：空き {free}／合計 {total} · 使用率 {pct}%',
+    'disk.alertLevel': 'ディスク容量：{level}',
     'act.startupDisk': '起動ディスク',
     'act.processN': 'プロセス {pid}',
     'act.noticeOlder': 'ネットワーク、ディスク、プロセスをここに表示するには、{name} の Fleet Monitor を {version} 以降に更新してください。',

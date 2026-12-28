@@ -269,6 +269,14 @@ export default {
     'view.place': '{name}, {total}개 중 {place}번째',
 
     // --- activity tab and processes (panel/activity.mjs) ----------------------------------------
+    'disk.basicHealth': '이 머신의 상태는 메모리와 보고된 디스크 공간을 기준으로 판단합니다. 평균 부하가 있으면 CPU 사용률을 추정합니다.',
+    'disk.free': '여유 공간 {free}',
+    'disk.of': '전체 {total} · {pct}% 사용',
+    'disk.unreported': '디스크 — 보고된 데이터 없음',
+    'disk.reasonPct': '{name} 사용률 {pct}% ≥ {at}%',
+    'disk.reasonFree': '{name} 여유 공간 {free} ≤ {at}',
+    'disk.summary': '{name}: 여유 공간 {free}, 전체 {total} · {pct}% 사용',
+    'disk.alertLevel': '디스크 공간 {level}',
     'act.startupDisk': '시동 디스크',
     'act.processN': '프로세스 {pid}',
     'act.noticeOlder': '{name}의 네트워크, 디스크, 프로세스를 여기서 보려면 그 머신의 Fleet Monitor를 {version} 이상으로 업데이트하세요.',

@@ -57,6 +57,7 @@ import { frameOf } from './charts.mjs'
 import { h, s } from './dom.mjs'
 import { HISTORY_SLOTS, MAX_VOLUMES, SLOT_MS, toProcessList } from './fleet-binding.mjs'
 import { duration, size } from './format.mjs'
+import { diskSize } from './disk.mjs'
 import { t } from './i18n.mjs'
 
 /** Rows drawn before "Show all N", and again after "Show fewer". */
@@ -113,11 +114,11 @@ const startupDisk = () => t('act.startupDisk')
  *  nothing to show. */
 function diskOf(disk) {
   if (!disk) return null
-  const volumes = (disk.volumes ?? []).map((v) => ({ name: v.name, usedBytes: v.usedBytes, totalBytes: v.totalBytes, pct: v.usedPct, main: v.main }))
+  const volumes = (disk.volumes ?? []).map((v) => ({ name: v.name, usedBytes: v.usedBytes, totalBytes: v.totalBytes, pct: v.usedPct, main: v.main, tone: v.tone }))
   const ownTotal = finite(disk.totalBytes) && disk.totalBytes > 0 ? disk.totalBytes : null
   const ownUsed = finite(disk.usedBytes) && disk.usedBytes >= 0 && ownTotal !== null && disk.usedBytes <= ownTotal ? disk.usedBytes : null
   if (volumes.length > 0 && !volumes.some((v) => v.main) && ownTotal !== null && ownUsed !== null) {
-    volumes.unshift({ name: startupDisk(), usedBytes: ownUsed, totalBytes: ownTotal, pct: (ownUsed / ownTotal) * 100, main: true })
+    volumes.unshift({ name: startupDisk(), usedBytes: ownUsed, totalBytes: ownTotal, pct: (ownUsed / ownTotal) * 100, main: true, tone: disk.own?.tone })
     // Eight rows at most, as a machine sends: the last named one gives way to it.
     volumes.splice(MAX_VOLUMES)
   }
@@ -126,7 +127,7 @@ function diskOf(disk) {
   const total = shown ? shown.totalBytes : ownTotal
   const used = shown ? shown.usedBytes : ownUsed
   if (total === null || used === null) return volumes.length > 0 ? { usedBytes: null, totalBytes: null, ...traffic, volumes } : null
-  return { usedBytes: used, totalBytes: total, ...traffic, volumes }
+  return { usedBytes: used, totalBytes: total, tone: shown?.tone ?? disk.own?.tone, ...traffic, volumes }
 }
 
 /** View rows from toProcessList's rows. `share`, when set, is the machine's logical processors: a
@@ -440,8 +441,7 @@ function networkTile(net) {
   })
 }
 
-/** A volume this full is busy, this full strained: a disk near full is what anyone acts on. */
-const diskTone = (pct) => (pct >= 95 ? 'strained' : pct >= 90 ? 'busy' : 'ok')
+const freeText = (used, total) => t('disk.free', { free: diskSize(total - used) })
 
 /** One disk: the Disk tile, named after its volume where the machine names it. Several: one wide
  *  Disks tile with a row per volume. Traffic is over every disk together either way. */
@@ -462,14 +462,14 @@ function diskTile(disk) {
   return tile({
     key: 'disk',
     label: name ? [t('act.disk'), h('span', { class: 'fm-vol-name', title: name }, `· ${name}`)] : t('act.disk'),
-    tone: diskTone(pct),
+    tone: disk.tone,
     figure: bigPct(pct),
     sub: space,
-    slot: meter(pct, parts.join(' · ')),
+    slot: [h('span', { class: 'fm-disk-free' }, freeText(disk.usedBytes, disk.totalBytes)), meter(pct, parts.join(' · '))],
     aria: t(name ? 'act.diskAriaNamed' : 'act.diskAria', {
       name,
       pct: pctText(pct),
-      space,
+      space: space + t('punct.comma') + freeText(disk.usedBytes, disk.totalBytes),
       traffic: spoken.length > 0 ? t('act.diskTraffic', { list: spoken.join(t('punct.comma')) }) : ''
     })
   })
@@ -482,14 +482,15 @@ function disksTile(disk, parts, spoken) {
     const space = diskSpace(v.usedBytes, v.totalBytes)
     return h(
       'li',
-      { class: 'fm-vol', data: { tone: diskTone(v.pct) }, 'data-key': `vol:${i}` },
-      h('span', { class: 'fm-sr' }, t('act.volumeAria', { name: v.name, pct: pctText(v.pct), space })),
+      { class: 'fm-vol', data: { tone: v.tone }, 'data-key': `vol:${i}` },
+      h('span', { class: 'fm-sr' }, t('act.volumeAria', { name: v.name, pct: pctText(v.pct), space: space + t('punct.comma') + freeText(v.usedBytes, v.totalBytes) })),
       h(
         'span',
         { class: 'fm-vol-row', 'aria-hidden': 'true' },
         h('span', { class: 'fm-vol-label', title: v.name }, v.name),
         h('span', { class: 'fm-vol-pct' }, `${pctText(v.pct)}%`),
-        h('span', { class: 'fm-vol-space' }, space)
+        h('span', { class: 'fm-vol-space' }, space),
+        h('span', { class: 'fm-disk-free' }, freeText(v.usedBytes, v.totalBytes))
       ),
       h('span', { class: 'fm-ws-bar', 'aria-hidden': 'true' }, h('span', { style: { width: `${Math.min(100, Math.max(0, v.pct))}%` } }))
     )

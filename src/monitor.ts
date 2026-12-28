@@ -1,7 +1,8 @@
 // Wires the pieces together inside a worker. Everything that touches the outside world comes in
 // through `MonitorDeps`, so tests run the real wiring with a fake CLI and a fake clock.
 import type { OrcaWorkerApi } from 'orca/worker'
-import { MemoryAlerts, oneLine, type AlertNotice } from './alerts.ts'
+import type { SshDiskRunner } from './ssh-disk.ts'
+import { DiskAlerts, MemoryAlerts, oneLine, type AlertNotice } from './alerts.ts'
 import { BEACON_INTERVAL_MS, encodeBeacon } from './beacon.ts'
 import { PanelBridge } from './bridge.ts'
 import { localAnswer, remoteAnswer, unavailableAnswer } from './process-answer.ts'
@@ -49,6 +50,7 @@ export type MonitorDeps = {
    *  memory) and is awaited before each `sample()`. */
   sampler: { sample(): LocalSample; latest(): LocalSample | null; prepare?(): Promise<void> }
   resolveCli: (override: string | null) => CliResolution
+  sshRunner?: SshDiskRunner
   createRunner: (cliPath: () => string | null) => { run: CommandRunner; stop(): void }
   localName: () => string
   runId: () => string
@@ -159,7 +161,7 @@ export async function startFleetMonitor(orca: WorkerOrca, deps: MonitorDeps): Pr
     statusTimer = null
     if (!poller || (headless() && deps.now() < nextStatusRetryAt)) return
     const remotesPaused = !settings.backgroundMonitoring && poller.mode() === 'slow'
-    const view = statusBarView(poller.entries().map((e) => e.state), { remotesPaused })
+    const view = statusBarView(poller.entries().map((e) => e.state), { remotesPaused, showDisk: settings.showDisk, diskHealth: settings.diskHealth })
     if (lastStatus && JSON.stringify(lastStatus) === JSON.stringify(view)) return
     try {
       await orca.host.call('statusBar.update', { id: STATUS_BAR_ID, ...view })
@@ -180,6 +182,7 @@ export async function startFleetMonitor(orca: WorkerOrca, deps: MonitorDeps): Pr
   }
 
   // Memory alerts, on every new memory reading of a machine.
+  const diskAlerts = new DiskAlerts({ now: deps.now, enabled: () => settings.diskAlerts })
   const alerts = new MemoryAlerts({
     now: deps.now,
     enabled: () => settings.memoryAlerts,
@@ -281,6 +284,12 @@ export async function startFleetMonitor(orca: WorkerOrca, deps: MonitorDeps): Pr
         bridge?.notify()
         scheduleStatus()
       },
+      sshRunner: deps.sshRunner,
+      forgetDisk: (id) => diskAlerts.forget(id),
+      onDiskReading: (reading) => {
+        const notice = diskAlerts.observe(reading)
+        if (notice) void showAlert(notice)
+      },
       onMemoryReading: (reading) => {
         const notice = alerts.observe(reading)
         if (notice) void showAlert(notice)
@@ -299,7 +308,8 @@ export async function startFleetMonitor(orca: WorkerOrca, deps: MonitorDeps): Pr
     post: (payload) => orca.panels.post('fleet.update', payload),
     now: deps.now,
     cli: cliInfo,
-    thresholds: () => ({ ...settings.health, ramUsedBusy: settings.memoryRules.ramUsedBusyPercent }),
+    showDisk: () => settings.showDisk,
+    thresholds: () => ({ ...settings.health, disk: settings.diskHealth, ramUsedBusy: settings.memoryRules.ramUsedBusyPercent }),
     fahrenheit: () => settings.fahrenheit,
     starLink: () => settings.starLink,
     run: runId,
@@ -473,6 +483,7 @@ export async function startFleetMonitor(orca: WorkerOrca, deps: MonitorDeps): Pr
       activePoller.stop()
       runner.stop()
       for (const d of disposables) d.dispose()
+      if (deps.sshRunner) await activePoller.whenIdle()
     }
   }
 }

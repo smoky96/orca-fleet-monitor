@@ -37,9 +37,12 @@ export class HistoryRing {
       return false
     }
     const newest = this.last()
-    if (!newest || point.t > newest.t) {
+    if (newest && newest.t === point.t && newest.du != null && newest.cpu === null && newest.mem === null && (point.cpu !== null || point.mem !== null || point.ram != null)) {
+      // An SSH result may have arrived first on this clock tick.
+      this.points[this.points.length - 1] = { ...newest, ...point, du: point.du ?? newest.du }
+    } else if (!newest || point.t > newest.t) {
       if (newest && point.t - newest.t < minSpacingMs) {
-        this.points[this.points.length - 1] = point
+        this.points[this.points.length - 1] = newest.du != null && point.du == null ? { ...point, du: newest.du } : point
       } else {
         this.points.push(point)
       }
@@ -58,6 +61,17 @@ export class HistoryRing {
     }
     this.trim(now)
     return true
+  }
+
+  recordDisk(t: number, du: number): boolean {
+    if (!Number.isFinite(t) || !Number.isFinite(du) || du < 0 || du > 100) return false
+    const newest = this.last()
+    const percent = Math.round(du * 10) / 10
+    if (newest && Math.abs(t - newest.t) <= 30_000 && newest.du == null) {
+      this.points[this.points.length - 1] = { ...newest, du: percent }
+      return true
+    }
+    return this.add({ t, cpu: null, mem: null, du: percent }, Math.max(t, newest?.t ?? t), 0)
   }
 
   trim(now: number): void {
@@ -97,7 +111,7 @@ export class HistoryRing {
 
 /** The history keys added in 1.2: network (`rx`, `tx`) and disk (`dr`, `dw`) bytes per second,
  *  GPU % and battery %. Each is in a machine's columns only when some point has it. */
-export const EXTRA_HISTORY_KEYS: readonly ExtraHistoryKey[] = ['rx', 'tx', 'dr', 'dw', 'gpu', 'bat']
+export const EXTRA_HISTORY_KEYS: readonly ExtraHistoryKey[] = ['rx', 'tx', 'dr', 'dw', 'du', 'gpu', 'bat']
 /** Bytes per second are kept whole; percentages to one decimal. */
 const WHOLE_KEYS: ReadonlySet<ExtraHistoryKey> = new Set(['rx', 'tx', 'dr', 'dw'])
 
