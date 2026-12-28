@@ -341,6 +341,7 @@ export class FleetPoller {
   retry(id: string): boolean {
     const slot = this.slots.get(id)
     if (!slot || slot.kind !== 'remote') return false
+    this.deps.sshRunner?.clearRejectedHosts()
     const now = this.deps.now()
     slot.due.diag = Math.min(slot.due.diag, now)
     slot.sshDue = now
@@ -352,6 +353,7 @@ export class FleetPoller {
   }
 
   updateSettings(settings: PollerSettings): void {
+    this.deps.sshRunner?.clearRejectedHosts()
     const previousOverrides = this.overrides
     this.overrides = hostMappings(settings.sshHostMap)
     this.settings = settings
@@ -696,11 +698,14 @@ export class FleetPoller {
       for (const entry of list) {
         const slot = this.slots.get(entry.id) ?? this.newSlot(entry.id, entry.name, 'remote', entry.runtimeId)
         const oldAlias = this.sshAlias(slot)?.alias
-        const targetChanged = slot.sshTargetId !== (entry.sshTargetId ?? null) || slot.sshTargetGeneration !== (entry.sshTargetGeneration ?? null) || slot.platform !== (entry.hostPlatform ?? null)
+        const generation = entry.sshTargetGeneration ?? null
+        const generationChanged = slot.sshTargetGeneration !== generation
+        if (generationChanged && this.slots.has(entry.id)) this.deps.sshRunner?.clearRejectedHosts()
+        const targetChanged = generationChanged || slot.sshTargetId !== (entry.sshTargetId ?? null) || slot.platform !== (entry.hostPlatform ?? null)
         slot.name = entry.name
         slot.runtimeId = entry.runtimeId
         slot.sshTargetId = entry.sshTargetId ?? null
-        slot.sshTargetGeneration = entry.sshTargetGeneration ?? null
+        slot.sshTargetGeneration = generation
         slot.platform = entry.hostPlatform ?? null
         this.slots.set(entry.id, slot)
         if (targetChanged || oldAlias !== this.sshAlias(slot)?.alias) {

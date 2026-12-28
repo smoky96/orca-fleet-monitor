@@ -1,13 +1,14 @@
 import { assert, describe, test } from 'orca/testing'
 import { encodeBeacon } from '../src/beacon.ts'
 import { FleetPoller } from '../src/poller.ts'
+import { createSshDiskRunner, type SshDiskRunner } from '../src/ssh-disk.ts'
 import type { DiskSample } from '../src/alerts.ts'
 import type { DiskReading, LocalSample } from '../src/model.ts'
 import { readSettings } from '../src/settings.ts'
 import { diagnosticsFor, envelope, flush, localSample, machineOf, okResult } from './helpers.ts'
 
 const disk: DiskReading = { totalBytes: 100e9, usedBytes: 97e9, readBytesPerSec: null, writeBytesPerSec: null }
-function simulate(count = 1) {
+function simulate(count = 1, sshRunner?: SshDiskRunner) {
   let now = 1800000000000,
     paused = false,
     sample: LocalSample | null = null,
@@ -73,8 +74,9 @@ function simulate(count = 1) {
           )
         )
       },
-      sshRunner: {
+      sshRunner: sshRunner ?? {
         read: (alias, generation) => new Promise((resolve) => pending.push({ alias, generation, at: now, resolve })),
+        clearRejectedHosts() {},
         stop() {
           stopped = true
           for (const p of pending) p.resolve(null)
@@ -119,6 +121,47 @@ function simulate(count = 1) {
 }
 
 describe('Basic Linux SSH scheduling', () => {
+  test('retry, settings refresh and target generation changes clear cached validation failures', async () => {
+    for (const trigger of ['retry', 'settings', 'generation']) {
+      let checks = 0, connections = 0, configured = false
+      const runner = createSshDiskRunner({
+        async run(args) {
+          if (args[0] === '-G') {
+            checks++
+            return okResult('hostname host-env-0')
+          }
+          connections++
+          return okResult('')
+        },
+        stop() {},
+        running: () => 0
+      }, async () => configured, () => 0)
+      const s = simulate(1, runner)
+      try {
+        s.poller.heartbeat()
+        await s.poller.whenIdle()
+        assert.deepEqual([checks, connections], [1, 0])
+        configured = true
+        if (trigger === 'retry') s.poller.retry('env-0')
+        else if (trigger === 'settings') {
+          s.poller.updateSettings(readSettings({}))
+          await s.advance(60_000)
+        } else {
+          s.envs[0]!.orcadDeployment.sshTargetGeneration = 2
+          await s.advance(30_000)
+        }
+        await s.poller.whenIdle()
+        assert.deepEqual([checks, connections], [2, 1], trigger)
+        if (trigger === 'generation') {
+          // The key has changed. Check that the old generation's rejection was also cleared.
+          await runner.read('host-env-0', 1, false, readSettings({}).diskHealth, () => true)
+          assert.deepEqual([checks, connections], [3, 2])
+        }
+      } finally {
+        s.poller.stop()
+      }
+    }
+  })
   test('two independent SSH reads leave diagnostics available and disk completion only fills du', async () => {
     const s = simulate(3)
     s.poller.heartbeat()

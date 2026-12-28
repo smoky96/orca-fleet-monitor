@@ -110,8 +110,72 @@ export function hostMappings(raw = ''): Map<string, string> {
   return map
 }
 
-/** Read bounded regular files, following Includes rooted at the user's SSH directory. */
+// OpenSSH Host patterns have just two wildcards. Remember the last star so that
+// trying a longer match needs neither recursion nor a regex built from config.
+function matchesHostPattern(host: string, pattern: string): boolean {
+  let nameAt = 0
+  let patternAt = 0
+  let star = -1
+  let starEnd = 0
+  while (nameAt < host.length) {
+    if (pattern[patternAt] === '*') {
+      star = patternAt++
+      starEnd = nameAt
+    } else if (pattern[patternAt] === '?' || pattern[patternAt] === host[nameAt]) {
+      patternAt++
+      nameAt++
+    } else if (star >= 0) {
+      patternAt = star + 1
+      nameAt = ++starEnd
+    } else return false
+  }
+  while (pattern[patternAt] === '*') patternAt++
+  return patternAt === pattern.length
+}
+
+// A quoted argument can contain spaces or a '#'. Only an unquoted comment at
+// an argument boundary ends the line, or a later negation could be overlooked.
+function configArguments(args: string): string[] {
+  const words: string[] = []
+  let i = 0
+  while (i < args.length) {
+    while (args[i] === ' ' || args[i] === '\t') i++
+    if (i >= args.length || args[i] === '#') break
+    let word = ''
+    let quote = ''
+    while (i < args.length) {
+      const c = args[i++]!
+      const next = args[i]
+      if (c === '\\' && (next === '\\' || next === '"' || next === "'" || (!quote && next === ' '))) word += args[i++]
+      else if (quote) {
+        if (c === quote) quote = ''
+        else word += c
+      } else if (c === '"' || c === "'") quote = c
+      else if (c === ' ' || c === '\t') break
+      else word += c
+    }
+    if (quote) return []
+    words.push(word)
+  }
+  return words
+}
+
+function hostBlockMatch(host: string, patterns: string[]): 'none' | 'default' | 'specific' {
+  let match: 'none' | 'default' | 'specific' = 'none'
+  for (const value of patterns) {
+    const negated = value.startsWith('!')
+    const pattern = (negated ? value.slice(1) : value).toLowerCase()
+    if (!matchesHostPattern(host, pattern)) continue
+    if (negated) return 'none'
+    if (/[^*]/.test(pattern)) match = 'specific'
+    else if (match === 'none') match = 'default'
+  }
+  return match
+}
+
+/** Look for a host-specific pattern, following Includes in active blocks within the read budget. */
 export async function exactConfigHost(alias: string, directory = path.join(homedir(), '.ssh')): Promise<boolean> {
+  const host = alias.toLowerCase()
   const visited = new Set<string>()
   let remaining = LIMIT
   const read = async (file: string, depth: number): Promise<boolean> => {
@@ -132,19 +196,16 @@ export async function exactConfigHost(alias: string, directory = path.join(homed
     }
     let active = true
     for (const line of data.split(/\r?\n/)) {
-      const tokens =
-        line
-          .replace(/\s+#.*$/, '')
-          .trim()
-          .match(/"[^"]*"|[^\s=]+/g) ?? []
-      const [key, ...values] = tokens.map((v) => v.replace(/^"|"$/g, ''))
-      if (key?.toLowerCase() === 'host') {
-        const names = values.map((v) => v.toLowerCase())
-        if (names.includes(alias.toLowerCase()) && !names.some((n) => n.startsWith('!'))) return true
-        active = names.includes('*') && !names.some((n) => n.startsWith('!'))
-      } else if (key?.toLowerCase() === 'match') active = false
-      else if (active && key?.toLowerCase() === 'include') {
-        for (const value of values) {
+      const directive = /^[ \t]*(Host|Match|Include)(?=[ \t=]|$)[ \t]*=?[ \t]*(.*)$/i.exec(line)
+      if (!directive) continue
+      const key = directive[1]!.toLowerCase()
+      if (key === 'host') {
+        const match = hostBlockMatch(host, configArguments(directive[2]!))
+        if (match === 'specific') return true
+        active = match === 'default'
+      } else if (key === 'match') active = false
+      else if (active && key === 'include') {
+        for (const value of configArguments(directive[2]!)) {
           const pattern = value.startsWith('~/') ? path.join(homedir(), value.slice(2)) : path.resolve(directory, value)
           if (pattern.includes('**')) continue
           for await (const entry of fs.glob(pattern)) {
@@ -167,8 +228,11 @@ export type SshDiskRunner = {
     settings: DiskHealthSettings,
     current: () => boolean
   ): Promise<DiskReading | null>
+  clearRejectedHosts(): void
   stop(): void
 }
+const HOST_RECHECK_MS = 60_000
+const MAX_CHECKED_HOSTS = 256
 const ok = (result: CommandResult) => result.code === 0 && !result.truncated && !result.timedOut && !result.spawnError
 const SSH_OPTIONS = [
   'BatchMode=yes',
@@ -189,29 +253,46 @@ export function createSshDiskRunner(
         : '/usr/bin/ssh',
     { maxOutputBytes: LIMIT }
   ),
-  exact = exactConfigHost
+  configuredHost = exactConfigHost,
+  now = () => performance.now()
 ): SshDiskRunner {
-  const checked = new Map<string, boolean>()
+  // Infinity marks a verified alias. All other values are monotonic retry times.
+  const checked = new Map<string, number>()
+  let rejectionEpoch = 0
   let stopped = false
   return {
     async read(alias, generation, explicit, settings, current) {
       if (stopped || !current() || !isSshAlias(alias)) return null
       const key = JSON.stringify([alias, generation])
-      if (!explicit && !checked.has(key)) {
+      const cached = checked.get(key)
+      if (!explicit && cached !== Infinity) {
+        if (cached !== undefined && now() < cached) return null
+        const epoch = rejectionEpoch
         const answer = await runner.run(['-G', '--', alias], { timeoutMs: 5000 })
-        if (!ok(answer) || stopped || !current()) return null
-        const host = /^hostname\s+(\S+)$/im.exec(answer.stdout)?.[1]?.toLowerCase()
-        const candidate = alias.split('@').at(-1)!.toLowerCase()
-        const proxy = /^(?:proxycommand|proxyjump)[ \t]+(?!none\s*$)\S.*$/im.test(answer.stdout)
-        const valid = !!host && (host !== candidate || proxy || (await exact(candidate)))
-        if (checked.size >= 256) checked.delete(checked.keys().next().value!)
-        checked.set(key, valid)
+        if (stopped || !current()) return null
+        let valid = false
+        if (ok(answer)) {
+          const host = /^hostname\s+(\S+)$/im.exec(answer.stdout)?.[1]?.toLowerCase()
+          const candidate = alias.split('@').at(-1)!.toLowerCase()
+          const proxy = /^(?:proxycommand|proxyjump)[ \t]+(?!none\s*$)\S.*$/im.test(answer.stdout)
+          valid = !!host && (host !== candidate || proxy || (await configuredHost(candidate)))
+        }
+        if (stopped || !current()) return null
+        // A late failure must not undo a reset or a concurrent successful check.
+        if (!valid && (epoch !== rejectionEpoch || checked.get(key) === Infinity)) return null
+        checked.delete(key)
+        if (checked.size >= MAX_CHECKED_HOSTS) checked.delete(checked.keys().next().value!)
+        checked.set(key, valid ? Infinity : now() + HOST_RECHECK_MS)
+        if (!valid) return null
       }
-      if (stopped || !current() || (!explicit && !checked.get(key))) return null
       const answer = await runner.run([...SSH_OPTIONS.flatMap((o) => ['-o', o]), '-n', '--', alias, REMOTE_DISK_COMMAND], {
         timeoutMs: 15_000
       })
       return ok(answer) && current() && !stopped ? parseRemoteLinuxDisk(answer.stdout, settings) : null
+    },
+    clearRejectedHosts() {
+      rejectionEpoch++
+      for (const [key, expires] of checked) if (expires !== Infinity) checked.delete(key)
     },
     stop() {
       stopped = true

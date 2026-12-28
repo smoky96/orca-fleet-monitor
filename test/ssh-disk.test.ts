@@ -5,7 +5,7 @@ import path from 'node:path'
 import { createSshDiskRunner, exactConfigHost, parseRemoteLinuxDisk, REMOTE_DISK_COMMAND, hostMappings } from '../src/ssh-disk.ts'
 import { parseSshTargets, parseEnvironments, parseEnvelope } from '../src/parse.ts'
 import { DEFAULT_DISK_HEALTH } from '../src/health.ts'
-import { envelope, okResult } from './helpers.ts'
+import { envelope, okResult, timeoutResult } from './helpers.ts'
 
 type Mount = [place: string, fs: string, source: string, device: string, mountOpts?: string, superOpts?: string, available?: number]
 const root: Mount = ['/', 'overlay', 'overlay', '0:77']
@@ -132,6 +132,38 @@ describe('read-only Linux disk collector', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+  test('Host pattern lists require a specific positive match and honor every matching negation', async () => {
+    const cases: [string, string[], string[]][] = [
+      ['*.internal', ['one.internal', 'ONE.INTERNAL'], ['oneXinternal', 'external']],
+      ['*', [], ['anything']],
+      ['* !blocked', [], ['allowed', 'blocked']],
+      ['***', [], ['anything']],
+      ['*.internal !bad.internal', ['ok.internal'], ['bad.internal']],
+      ['!b?d.internal *.internal', ['book.internal'], ['bed.internal']],
+      ['a b', ['a', 'b'], ['ab']],
+      ['lab-?? *', ['lab-01'], ['lab-1']],
+      ['*.internal "other # name" !"bad".internal', ['ok.internal'], ['bad.internal']],
+      ["*.internal ''#literal !bad.internal", ['ok.internal'], ['bad.internal']],
+      ['*.internal other\\ #literal !bad.internal', ['ok.internal'], ['bad.internal']],
+      ["'*.internal' '!bad.internal'", ['ok.internal'], ['bad.internal']],
+      ['other=ok.internal', [], ['ok.internal']]
+    ]
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'fleet-ssh-'))
+    try {
+      for (const [patterns, accepted, rejected] of cases) {
+        await writeFile(path.join(dir, 'config'), 'Host ' + patterns + '\n')
+        for (const name of accepted) assert.equal(await exactConfigHost(name, dir), true, patterns + ' / ' + name)
+        for (const name of rejected) assert.equal(await exactConfigHost(name, dir), false, patterns + ' / ' + name)
+      }
+      await writeFile(path.join(dir, 'config'), 'Host * !blocked\n  Include hosts\nHost separate !separate\nHost separate\n')
+      await writeFile(path.join(dir, 'hosts'), 'Host allowed blocked\n')
+      assert.equal(await exactConfigHost('allowed', dir), true)
+      assert.equal(await exactConfigHost('blocked', dir), false)
+      assert.equal(await exactConfigHost('separate', dir), true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
   test('local validation precedes network access, cached per generation; fixed argv and stdout only', async () => {
     const calls: string[][] = []
     const runner = createSshDiskRunner(
@@ -185,5 +217,79 @@ describe('read-only Linux disk collector', () => {
     assert.equal(await runner.read('box', 1, false, DEFAULT_DISK_HEALTH, () => true), null)
     assert.deepEqual(calls, [['-G', '--', 'box']])
     assert.ok(await runner.read('box', 1, true, DEFAULT_DISK_HEALTH, () => true))
+  })
+  test('timeouts, nonzero exits and missing config evidence suppress retries for exactly 60 seconds', async () => {
+    for (const first of [timeoutResult(), { ...okResult('hostname changed'), code: 1 }, okResult('hostname box')]) {
+      let now = 100, checks = 0, connections = 0
+      const runner = createSshDiskRunner({
+        async run(args) {
+          if (args[0] === '-G') return ++checks === 1 ? first : okResult('hostname box')
+          connections++
+          return okResult(listing([root]))
+        },
+        stop() {},
+        running: () => 0
+      }, async () => checks >= 2, () => now)
+      const read = () => runner.read('box', 1, false, DEFAULT_DISK_HEALTH, () => true)
+      assert.equal(await read(), null)
+      now += 59_999
+      assert.equal(await read(), null)
+      assert.deepEqual([checks, connections], [1, 0])
+      now++
+      assert.ok(await read())
+      now += 600_000
+      assert.ok(await read())
+      assert.deepEqual([checks, connections], [2, 2])
+    }
+  })
+  test('reset forgets only rejections, including a failed check still in flight', async () => {
+    const checks: string[] = []
+    let finishCheck!: (valid: boolean) => void
+    let configured = false
+    const runner = createSshDiskRunner({
+      async run(args) {
+        if (args[0] !== '-G') return okResult(listing([root]))
+        checks.push(args[2]!)
+        return okResult('hostname ' + args[2])
+      },
+      stop() {},
+      running: () => 0
+    }, async (name) => {
+      if (name === 'pending' && !configured) return new Promise<boolean>((resolve) => { finishCheck = resolve })
+      return name === 'known' || configured
+    }, () => 0)
+    const read = (alias: string) => runner.read(alias, 1, false, DEFAULT_DISK_HEALTH, () => true)
+    assert.ok(await read('known'))
+    assert.equal(await read('rejected'), null)
+    const late = read('pending')
+    await Promise.resolve()
+    configured = true
+    runner.clearRejectedHosts()
+    finishCheck(false)
+    assert.equal(await late, null)
+    assert.ok(await read('pending'))
+    assert.ok(await read('rejected'))
+    assert.ok(await read('known'))
+    assert.deepEqual(checks, ['known', 'rejected', 'pending', 'pending', 'rejected'])
+  })
+  test('verified generations stay bounded over the lifetime of the worker', async () => {
+    let checks = 0
+    const runner = createSshDiskRunner({
+      async run(args) {
+        if (args[0] === '-G') {
+          checks++
+          return okResult('hostname configured.internal')
+        }
+        return okResult(listing([root]))
+      },
+      stop() {},
+      running: () => 0
+    })
+    const read = (generation: number) => runner.read('box', generation, false, DEFAULT_DISK_HEALTH, () => true)
+    for (let generation = 0; generation <= 256; generation++) assert.ok(await read(generation))
+    assert.ok(await read(256))
+    assert.equal(checks, 257)
+    assert.ok(await read(0))
+    assert.equal(checks, 258)
   })
 })
