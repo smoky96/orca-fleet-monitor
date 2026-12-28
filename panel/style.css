@@ -892,10 +892,6 @@ body {
 .fm-chart {
   min-width: 0;
 }
-/* A peak label at the top of the plot rises above it: room for it under a note's last line. */
-.fm-note + .fm-chart {
-  margin-top: 8px;
-}
 /* With bands, their threshold figures sit in a gutter on the right. */
 .fm-chart--ruled {
   padding-right: 20px;
@@ -903,6 +899,7 @@ body {
 .fm-plot {
   position: relative;
   height: 72px;
+  container-type: inline-size;
 }
 .fm-plot svg {
   position: absolute;
@@ -976,7 +973,7 @@ body {
 .fm-range {
   fill-opacity: 0.18;
 }
-/* The window's peak: a ring where it was, its figure just above. */
+/* The window's peak: the ring marks the reading even when its label shifts inward. */
 .fm-peak {
   position: absolute;
   width: 7px;
@@ -991,13 +988,20 @@ body {
   position: absolute;
   bottom: 100%;
   left: 50%;
-  margin-bottom: 3px;
-  transform: translateX(-50%);
+  margin-bottom: 4px;
+  /* Centre on the ring, keeping the text clear of the 3-digit left axis and the right gutter.
+     Percentages in translateX refer to the label's own width, cqw to the plot's width. */
+  transform: translateX(clamp(calc(3ch + 5px - var(--peak-x)), -50%, calc(100cqw - var(--peak-x) - 100%)));
   white-space: nowrap;
   font-family: var(--fm-mono);
   font-size: 9px;
   line-height: 1;
   color: var(--fm-muted-fg);
+}
+.fm-peak-label[data-side='below'] {
+  top: 100%;
+  bottom: auto;
+  margin: 4px 0 0;
 }
 /* Reading one minute: the pointer or the arrow keys on the plot (a slider). */
 .fm-hit {

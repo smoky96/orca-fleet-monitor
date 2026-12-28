@@ -52,7 +52,7 @@ export function chartSlot(spec, props = {}) {
   return node
 }
 
-const pctOf = (value, of) => `${Math.round((value / of) * 10_000) / 100}%`
+const pctOf = (value, of, unit = '%') => `${Math.round((value / of) * 10_000) / 100}${unit}`
 const setD = (node, d) => node.setAttribute('d', d || 'M0 0')
 
 function show(node, on) {
@@ -282,7 +282,11 @@ export function createCharts({ frame = null, clock = () => Date.now(), motion = 
       const on = x >= 0 && x <= w
       show(st.nodes.peak, on)
       if (on) {
-        place(st.nodes.peak, x, yOf(peak.v, height, pad), st.box)
+        const y = yOf(peak.v, height, pad)
+        place(st.nodes.peak, x, y, st.box)
+        st.nodes.peakLabel.style.setProperty('--peak-x', pctOf(x, w, 'cqw'))
+        // Above the point the label needs its 9px line plus 6px clearance.
+        st.nodes.peakLabel.dataset.side = y - pad < 15 ? 'below' : 'above'
         // The peak may be the newest reading itself: then it is judged unrounded, as the end is.
         const newest = st.target?.main?.points.find((q) => q.newest === true || q.key === 'live')
         const level = levelOf(newest && newest.t === peak.t ? exactOf(st, { ...newest, v: peak.v }) : peak.v, rule)

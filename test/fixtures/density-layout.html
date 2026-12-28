@@ -19,14 +19,45 @@
       check(r.left >= -1 && r.right <= width + 1, 'overflow in ' + el.className)
     }
   }
+  async function loadFrame(url) {
+    const loaded = new Promise(resolve => { frame.onload = resolve })
+    frame.src = url
+    await loaded
+    return frame.contentDocument
+  }
+  function inside(inner, outer) {
+    return inner.width > 0 && inner.height > 0 && inner.left >= outer.left && inner.right <= outer.right
+      && inner.top >= outer.top && inner.bottom <= outer.bottom
+  }
+  function overlaps(a, b) {
+    return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+  }
+  function checkPeak(section, position, expectedText) {
+    const label = section.querySelector('.fm-peak-label')
+    const rect = label.getBoundingClientRect()
+    const plot = section.querySelector('.fm-plot').getBoundingClientRect()
+    const marker = section.querySelector('.fm-peak').getBoundingClientRect()
+    const x = marker.left + marker.width / 2
+    const expectedX = position === 'left' ? plot.left : position === 'right' ? plot.right : plot.left + plot.width / 2
+    check(Math.abs(x - expectedX) < 1 && Math.abs(marker.top + marker.height / 2 - plot.top) < 4, 'peak point misplaced')
+    check(label.textContent === expectedText, 'peak reading')
+    check(inside(rect, section.getBoundingClientRect()) && inside(rect, plot), 'peak label outside card or plot')
+    check(rect.top >= marker.bottom, 'high peak label should sit below the point')
+    if (position === 'middle') check(Math.abs(rect.left + rect.width / 2 - x) < 1, 'middle label off centre')
+    const subtitle = section.querySelector('.fm-chart').previousElementSibling
+    check(!overlaps(rect, subtitle.getBoundingClientRect()), 'peak overlaps subtitle')
+    const axis = [...section.querySelectorAll('.fm-ylab')]
+    const thresholds = [...section.querySelectorAll('.fm-band-label')]
+    check(axis.map(el => el.textContent).join() === '100,50' && thresholds.length === 3, 'missing axis or thresholds')
+    for (const tick of [...axis, ...thresholds]) check(!overlaps(rect, tick.getBoundingClientRect()), 'peak overlaps ' + tick.textContent)
+    const ticks = thresholds.map(el => el.getBoundingClientRect()).sort((a, b) => a.top - b.top)
+    check(ticks.every((r, i) => !i || r.top >= ticks[i - 1].bottom), 'thresholds overlap')
+  }
   try {
     let overviews = 0
     let details = 0
     for (const theme of ['light', 'dark']) {
-      const loaded = new Promise(resolve => { frame.onload = resolve })
-      frame.src = '/tools/preview/activity-frame.html?lang=zh-CN&theme=' + theme
-      await loaded
-      const doc = frame.contentDocument
+      const doc = await loadFrame('/tools/preview/activity-frame.html?lang=zh-CN&theme=' + theme)
       for (const width of [220, 320, 360, 700]) {
         frame.style.width = width + 'px'
         const grid = doc.querySelector('.fm-grid')
@@ -68,8 +99,51 @@
         doc.querySelector('[data-action="back"]').click()
       }
     }
-    output.textContent = overviews + ' overview and ' + details + ' detail layouts passed'
+    let peaks = 0
+    for (const lang of ['zh-CN', 'en']) {
+      const doc = await loadFrame('/test/fixtures/peak-frame.html?lang=' + lang)
+      for (const width of [320, 360]) {
+        frame.style.width = width + 'px'
+        for (const density of ['compact', 'detailed']) {
+          current = [lang, width, density].join(' ')
+          if (doc.querySelector('.fm-grid').dataset.density !== density) doc.querySelector('[data-action="density"]').click()
+          checkBounds(doc, width)
+          for (const card of doc.querySelectorAll('.fm-card')) {
+            if (density === 'compact') {
+              const disk = card.querySelector('[data-metric="disk"]')
+              const sub = disk.querySelector('.fm-sub')
+              const free = card.dataset.id === 'right' ? '0G' : '6G'
+              check(sub.textContent === (lang === 'zh-CN' ? '剩 ' + free : free + ' free'), 'compact free space: ' + sub.textContent)
+              check(sub.scrollWidth <= sub.clientWidth, 'compact free space clipped')
+              check(disk.title.includes('/') && card.getAttribute('aria-label').includes('/'), 'volume name missing')
+            } else {
+              check(card.querySelector('.fm-disk-label').title === '/', 'trend volume name')
+              for (const spark of card.querySelectorAll('.fm-spark-box')) {
+                const bounds = spark.getBoundingClientRect()
+                check(inside(bounds, card.getBoundingClientRect()), 'trend outside card')
+                check(spark.querySelector('.fm-line').getAttribute('d') !== 'M0 0', 'missing trend line')
+              }
+            }
+          }
+        }
+        for (const position of ['left', 'middle', 'right']) {
+          doc.querySelector('[data-id="' + position + '"]').click()
+          for (const key of ['cpu', 'memory', 'disk']) {
+            current = [lang, width, key, position].join(' ')
+            const section = doc.querySelector('[data-key="' + key + '"]')
+            checkPeak(section, position, (lang === 'zh-CN' ? '峰值 ' : 'peak ') + (position === 'right' ? 100 : 98))
+            peaks++
+          }
+          const volumes = () => [...doc.querySelectorAll('.fm-vol-label')].map(el => el.textContent).join()
+          check(volumes() === '/,/cloudide/workspace,/data00', 'detail volume list')
+          doc.querySelector('[data-tab="activity"]').click()
+          check(volumes() === '/,/cloudide/workspace,/data00', 'Activity volume list')
+          doc.querySelector('[data-action="back"]').click()
+        }
+      }
+    }
+    output.textContent = overviews + ' overview, ' + details + ' detail layouts and ' + peaks + ' high peaks passed'
   } catch (error) {
-    output.textContent = current + ' ' + error.message
+    output.textContent = error.message
   }
 </script>

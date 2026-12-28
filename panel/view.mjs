@@ -414,8 +414,7 @@ function compactMetrics(m, showDisk, cpuSub) {
   let disk = null
   if (showDisk) {
     const free = v ? t('disk.freeShort', { free: diskSize(v.freeBytes, true) }) : t('disk.unreportedShort')
-    const sub = v && m.disk.volumes.length > 1 ? free + ' · ' + v.name : free
-    disk = compactMetric('disk', t('act.disk'), v?.usedPct ?? null, sub, v ? diskWords(v) : t('disk.unreported'), v?.tone)
+    disk = compactMetric('disk', t('act.disk'), v?.usedPct ?? null, free, v ? diskWords(v) : t('disk.unreported'), v?.tone)
   }
   return h('span', { class: 'fm-compact-metrics' },
     compactMetric('cpu', 'CPU', m.cpu.pct, cpuSub, cpuSub, m.cpu.tone),

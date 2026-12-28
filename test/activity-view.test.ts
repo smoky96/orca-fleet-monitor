@@ -1023,7 +1023,8 @@ describe('disk space on Overview and Activity', () => {
     const disk = $(card, '[data-metric="disk"]')!
     assert.equal(disk.getAttribute('data-tone'), 'critical')
     assert.equal(text($(disk, '.fm-percent')), '73%')
-    assert.equal(text($(disk, '.fm-sub')), '8G free · /work')
+    assert.equal(text($(disk, '.fm-sub')), '8G free')
+    assert.equal(disk.getAttribute('title'), '/work: 8 GB free of 30 GB · 73% used')
     assert.equal($(disk, '.fm-track span')?.style.getPropertyValue('width'), (100 * (22 / 30)) + '%')
     $(v.root, '[data-action="density"]')!.click()
     assert.equal($(card, '.fm-disk-strip')?.getAttribute('data-tone'), 'critical')

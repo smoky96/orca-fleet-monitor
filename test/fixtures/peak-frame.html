@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../../panel/style.css">
+<main class="fm"></main>
+<script type="module">
+  import { setLanguage } from '../../panel/i18n.mjs'
+  import { mountFleetView, WINDOW_MS } from '../../panel/view.mjs'
+
+  document.documentElement.lang = setLanguage(new URLSearchParams(location.search).get('lang'))
+  const now = 1_800_000_000_000
+  // The history window excludes its opening instant. One millisecond in draws at the leftmost pixel.
+  const t = [now - WINDOW_MS + 1, now - WINDOW_MS / 2, now]
+  const machines = ['left', 'middle', 'right'].map((id, index) => {
+    const peak = id === 'right' ? 100 : 98
+    const values = t.map((_, i) => i === index ? peak : 97.8)
+    const percent = values.at(-1)
+    const volumes = [
+      { name: '/', totalBytes: 269e9, usedBytes: id === 'right' ? 269e9 : 263e9, main: true },
+      { name: '/cloudide/workspace', totalBytes: 500e9, usedBytes: 100e9 },
+      { name: '/data00', totalBytes: 800e9, usedBytes: 200e9 }
+    ]
+    return {
+      id, name: id, online: true, kind: 'remote', tier: 'full', host: { platform: 'linux' },
+      cpu: { percent, source: 'beacon' }, memory: { percent, reliable: true },
+      system: { disk: { ...volumes[0], volumes } }, history: { t, cpu: values, mem: values, du: values }
+    }
+  })
+  const view = { ready: true, machines }
+  const binding = {
+    current: () => view,
+    subscribe(fn) {
+      fn(view)
+      return () => {}
+    }
+  }
+  mountFleetView(document.querySelector('main'), { binding, now: () => now, reducedMotion: () => true })
+</script>
