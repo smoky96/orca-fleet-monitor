@@ -32,6 +32,9 @@ type Wire = {
   rl: string
   m: string
   n: number
+  /** Optional Linux cgroup working-set bytes and exact CFS quota in cores. */
+  cu?: number
+  cq?: number
   u: number
   c: number | null
   pc?: number[]
@@ -462,7 +465,9 @@ export function encodeBeacon(
     a: clip(sample.arch, 32),
     rl: clip(sample.release, 64),
     m: clip(sample.cpuModel, 128),
-    n: sample.cores,
+    n: sample.quotaCores !== undefined ? Math.max(1, Math.round(sample.cores)) : sample.cores,
+    cu: sample.cgroupUsed,
+    cq: sample.quotaCores,
     u: sample.uptimeSec,
     c: sample.cpu ? round1(sample.cpu.total) : null,
     ...(sample.cpu ? { pc: sample.cpu.perCore.map((value) => Math.round(value)) } : {}),
@@ -550,6 +555,8 @@ export function decodeBeacon(line: unknown, loggedAt: number | null = null): Bea
       ? (w.pc as number[]).map((value) => Math.min(100, Math.max(0, value)))
       : null
   const total = clamp(memTotal, MAX_MEMORY_BYTES)
+  const used = w.p === 'linux' && total > 0 ? within(w.cu, 0, MAX_MEMORY_BYTES) : null
+  const quota = w.p === 'linux' ? within(w.cq, 0, MAX_CORES) : null
   const system = decodeSystem(w)
   return {
     run,
@@ -561,7 +568,9 @@ export function decodeBeacon(line: unknown, loggedAt: number | null = null): Bea
     arch: str(w.a, 32) ?? '',
     release: str(w.rl, 64) ?? '',
     cpuModel: str(w.m, 128) ?? '',
-    cores: Math.min(MAX_CORES, Math.round(cores)),
+    cores: quota || Math.min(MAX_CORES, Math.round(cores)),
+    ...(quota ? { quotaCores: quota } : {}),
+    ...(used !== null ? { cgroupUsed: used } : {}),
     uptimeSec: Math.round(clamp(num(w.u) ?? 0, MAX_UPTIME_SEC)),
     cpu: cpu === null ? null : Math.min(100, Math.max(0, cpu)),
     perCore,

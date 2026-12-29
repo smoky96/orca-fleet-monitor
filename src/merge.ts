@@ -1,5 +1,6 @@
 // Merges what we know about one machine (local sample, Orca diagnostics, remote beacon) into
 // the single model the panel and status bar read.
+import type { CgroupReading } from './linux-cgroup.ts'
 import type { DiskHealthSettings } from './settings.ts'
 import { assessDisk, DEFAULT_DISK_HEALTH, assessHealth, macFiguresFresh, rank, type HealthSettings, type MemoryRules } from './health.ts'
 import type {
@@ -47,6 +48,7 @@ export type MergeInput = {
   } | null
   /** The reading that carries its memory stopped arriving while memory was elevated. */
   lost?: LostReading | null
+  sshCgroup?: CgroupReading | null
   sshDisk?: DiskReading | null
   showDisk?: boolean
   diskHealth?: DiskHealthSettings
@@ -126,9 +128,17 @@ export function mergeMachine(input: MergeInput): MachineState {
   const beacon = input.beacon ?? null
   const fresh = beacon?.fresh && beacon.latest ? beacon.latest : null
   const known = local ?? beacon?.latest ?? null
+  const ssh = input.kind === 'remote' && input.status === 'online' ? input.sshCgroup : null
+  const quota = ssh?.cpu?.cores ?? local?.quotaCores ?? fresh?.quotaCores
+  // A stale beacon can identify the host, but its former container quota may no longer apply.
+  const cores = quota ? Number(quota.toPrecision(6)) : (known?.quotaCores ? null : known?.cores) ?? diag?.host.cores ?? null
 
   let cpu: MachineState['cpu'] = { percent: null, source: null, perCore: null, groups: null }
-  if (local?.cpu) {
+  if (ssh?.cpu) {
+    cpu = { percent: ssh.cpu.percent, source: 'sampler', perCore: null, groups: null }
+  } else if (local?.quotaCores || fresh?.quotaCores) {
+    cpu = { percent: local ? local.cpu?.total ?? null : fresh!.cpu, source: local ? 'sampler' : 'beacon', perCore: null, groups: null }
+  } else if (local?.cpu) {
     cpu = { percent: local.cpu.total, source: 'sampler', perCore: local.cpu.perCore, groups: local.coreGroups ?? null }
   } else if (fresh && fresh.cpu !== null) {
     cpu = {
@@ -156,7 +166,13 @@ export function mergeMachine(input: MergeInput): MachineState {
     local.platform !== 'darwin' &&
     local.memory.total > 0 &&
     !(diag && diag.host.availableMemorySource === 'free-memory' && local.platform !== 'win32')
-  if (mac && mac.total > 0) {
+  if (ssh?.memory) {
+    memory = { ...ssh.memory, source: 'sampler', reliable: true }
+  } else if (local?.cgroupUsed !== undefined) {
+    memory = workingSet(local.memory.total, local.cgroupUsed, 'sampler')
+  } else if (fresh?.cgroupUsed !== undefined) {
+    memory = workingSet(fresh.memTotal, fresh.cgroupUsed, 'beacon')
+  } else if (mac && mac.total > 0) {
     memory = macMemoryState(mac, local ? 'sampler' : 'beacon', diag)
   } else if (diag && !ownReading) {
     const pressure = diag.host.availableMemorySource === 'memory-pressure'
@@ -221,7 +237,7 @@ export function mergeMachine(input: MergeInput): MachineState {
       platform: known?.platform || (input.kind === 'local' ? input.platform || null : null),
       arch: known?.arch || null,
       cpuModel: known?.cpuModel || null,
-      cores: known?.cores ?? diag?.host.cores ?? null,
+      cores,
       uptimeSec: local ? local.uptimeSec : fresh ? fresh.uptimeSec : null
     },
     cpu,
@@ -245,7 +261,7 @@ export function mergeMachine(input: MergeInput): MachineState {
   }
   // Network, disk, GPU and battery: this computer's sampler, or a fresh beacon from a machine
   // whose Fleet Monitor reads them (1.2 on a Mac, 1.3 on Linux and Windows).
-  const system = local ? (local.system ?? null) : fresh ? (fresh.system ?? null) : online && input.sshDisk ? { disk: input.sshDisk, net: null, gpu: null, battery: null } : null
+  const system = local ? (local.system ?? null) : fresh ? (fresh.system ?? null) : online && input.showDisk !== false && input.sshDisk ? { disk: input.sshDisk, net: null, gpu: null, battery: null } : null
   if (system) state.system = system
   state.processes = processAvailability(input, fresh)
   state.health = assessHealth({ online, cpu, memory }, input.health, input.memoryRules, { enabled: input.showDisk !== false, disk: system?.disk ?? null, settings: input.diskHealth ?? DEFAULT_DISK_HEALTH })
@@ -289,8 +305,13 @@ function withLost(health: MachineState['health'], lost: LostReading, online: boo
   return { ...health, reasons: [reason, ...health.reasons] }
 }
 
-/** A beacon's own Mac reading as a machine's memory, for judging that one beacon; null without one. */
+function workingSet(total: number, used: number, source: 'beacon' | 'sampler'): NonNullable<MachineState['memory']> {
+  return { total, used, available: Math.max(0, total - used), percent: clampPercent(used / total * 100), source, reliable: true }
+}
+
+/** A memory reading made by this beacon's own sampler and eligible for alerts. */
 export function beaconMemoryOf(r: BeaconRecord, diag: DiagnosticsSample | null | undefined): NonNullable<MachineState['memory']> | null {
+  if (r.cgroupUsed !== undefined) return workingSet(r.memTotal, r.cgroupUsed, 'beacon')
   return r.macMemory && r.macMemory.total > 0 ? macMemoryState(r.macMemory, 'beacon', diag) : null
 }
 
@@ -363,6 +384,7 @@ export function historyPointOf(state: MachineState, t: number, settings = DEFAUL
 /** Memory from a beacon itself, when it can be trusted: a Mac's own pressure reading (1.1), or
  *  `os.freemem()` elsewhere; on macOS that leaves out reclaimable cache, so it is never used. */
 export function beaconMemoryPercent(r: BeaconRecord): number | null {
+  if (r.cgroupUsed !== undefined) return clampPercent(r.cgroupUsed / r.memTotal * 100)
   if (r.macMemory) return macPressure(r.macMemory)
   return r.platform === 'darwin' || r.memTotal <= 0 ? null : clampPercent(((r.memTotal - r.memFree) / r.memTotal) * 100)
 }

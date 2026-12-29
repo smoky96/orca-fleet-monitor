@@ -4,6 +4,7 @@
 // (src/core-groups.ts) and handed in with `setCoreGroups`.
 import os from 'node:os'
 import { performance } from 'node:perf_hooks'
+import { cgroupCpuPercent, readLocalCgroup, type CgroupSample, type CgroupCpu } from './linux-cgroup.ts'
 import { groupsFit } from './core-groups.ts'
 import type { CoreGroup, LocalSample, MacMemory, MacSystem } from './model.ts'
 
@@ -42,10 +43,12 @@ export type OsSource = {
   arch(): string
   release(): string
   availableParallelism?(): number
+  readCgroup?(): Promise<CgroupSample | null>
   now(): number
 }
 
 export const realOs: OsSource = {
+  ...(process.platform === 'linux' ? { readCgroup: readLocalCgroup } : {}),
   cpus: () => os.cpus(),
   totalmem: () => os.totalmem(),
   freemem: () => os.freemem(),
@@ -129,6 +132,8 @@ export class LocalSampler {
   private previous: CpuInfo[] = []
   /** When `previous` was read, on the monotonic clock. */
   private previousAt = 0
+  private cgroup: CgroupSample | null = null
+  private previousCgroupCpu: CgroupCpu | null = null
   private last: LocalSample | null = null
   private coreGroups: CoreGroup[] | null = null
   /** The last good reading, and whether the next sample is the first to carry it. */
@@ -169,7 +174,8 @@ export class LocalSampler {
   prepare(): Promise<void> {
     const system = this.systemRead()
     const memory = this.memoryRead()
-    return memory === null ? system : Promise.all([memory, system]).then(() => undefined)
+    const cgroup = this.source.readCgroup?.().catch(() => null).then(sample => { this.cgroup = sample })
+    return memory || cgroup ? Promise.all([memory, cgroup, system]).then(() => undefined) : system
   }
 
   /** Starts the optional reads (network, disk, GPU, battery) and waits for them at most
@@ -261,6 +267,19 @@ export class LocalSampler {
       load: [finite(load[0]), finite(load[1]), finite(load[2])],
       coreGroups: delta && groupsFit(this.coreGroups, delta.perCore.length) ? this.coreGroups : null
     }
+    const cgroup = this.cgroup
+    this.cgroup = null
+    if (cgroup?.memory) {
+      sample.memory = { total: cgroup.memory.total, free: cgroup.memory.available }
+      sample.cgroupUsed = cgroup.memory.used
+    }
+    if (cgroup?.cpu) {
+      sample.cores = sample.quotaCores = cgroup.cpu.cores
+      const percent = cgroupCpuPercent(this.previousCgroupCpu, cgroup.cpu)
+      sample.cpu = percent === null ? null : { total: percent, perCore: [] }
+      sample.coreGroups = null
+    }
+    this.previousCgroupCpu = cgroup?.cpu ?? null
     const mac = this.mac
     if (mac) {
       const age = Math.max(0, this.mono() - mac.at)

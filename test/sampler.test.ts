@@ -244,3 +244,26 @@ test('a read that never answers is given up on after 2.75 s, and the next sample
   assert.equal(reads, 2, 'a fresh read, not the hung one joined')
   assert.equal(sampler.sample().macMemory?.used, 13 * 2 ** 30)
 })
+
+test('Linux cgroup samples override os readings per resource and reset on loss of quota', async () => {
+  const source = { ...macSource(() => 1000), platform: () => 'linux' }
+  const cpu = { usageNs: 1000n, uptimeNs: 10000n, cores: 0.5 }
+  const memory = { total: 2000, used: 400, available: 1600, percent: 20 }
+  let enabled = true
+  source.readCgroup = async () => enabled ? { cpu: { ...cpu }, memory } : null
+  const sampler = new LocalSampler(source)
+  await sampler.prepare()
+  const first = sampler.sample()
+  assert.deepEqual([first.cpu, first.cores, first.memory, first.cgroupUsed], [null, 0.5, { total: 2000, free: 1600 }, 400])
+  cpu.usageNs += 250n
+  cpu.uptimeNs += 2000n
+  await sampler.prepare()
+  assert.deepEqual(sampler.sample().cpu, { total: 25, perCore: [] })
+  enabled = false
+  await sampler.prepare()
+  const host = sampler.sample()
+  assert.deepEqual([host.cores, host.quotaCores, host.memory.total, host.cgroupUsed], [1, undefined, source.totalmem(), undefined])
+  enabled = true
+  await sampler.prepare()
+  assert.equal(sampler.sample().cpu, null)
+})

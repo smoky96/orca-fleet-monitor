@@ -178,6 +178,10 @@ export type LocalSample = {
   release: string
   cpuModel: string
   cores: number
+  /** Linux cgroup working set in bytes, including any usage above the current limit. */
+  cgroupUsed?: number
+  /** Exact CFS quota in cores. Present even before the first utilization delta. */
+  quotaCores?: number
   uptimeSec: number
   /** Percent busy since the previous reading, 0..100; null on the first reading. On Windows this is
    *  CPU time over elapsed time, the figure Task Manager shows on Windows 11 since 2025. */
@@ -206,6 +210,10 @@ export type BeaconRecord = {
   release: string
   cpuModel: string
   cores: number
+  /** Linux cgroup working set in bytes, including any usage above the current limit. */
+  cgroupUsed?: number
+  /** Exact CFS quota in cores. Present even before the first utilization delta. */
+  quotaCores?: number
   uptimeSec: number
   cpu: number | null
   perCore: number[] | null

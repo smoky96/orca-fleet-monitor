@@ -2,13 +2,14 @@ import { assert, describe, test } from 'orca/testing'
 import { encodeBeacon } from '../src/beacon.ts'
 import { FleetPoller } from '../src/poller.ts'
 import { createSshDiskRunner, type SshDiskRunner } from '../src/ssh-disk.ts'
-import type { DiskSample } from '../src/alerts.ts'
+import type { CgroupSample } from '../src/linux-cgroup.ts'
+import type { DiskSample, MemoryReading } from '../src/alerts.ts'
 import type { DiskReading, LocalSample } from '../src/model.ts'
 import { readSettings } from '../src/settings.ts'
 import { diagnosticsFor, envelope, flush, localSample, machineOf, okResult } from './helpers.ts'
 
 const disk: DiskReading = { totalBytes: 100e9, usedBytes: 97e9, readBytesPerSec: null, writeBytesPerSec: null }
-function simulate(count = 1, sshRunner?: SshDiskRunner) {
+function simulate(count = 1, sshRunner?: SshDiskRunner, hostMemoryPercent = 40) {
   let now = 1800000000000,
     paused = false,
     sample: LocalSample | null = null,
@@ -23,7 +24,8 @@ function simulate(count = 1, sshRunner?: SshDiskRunner) {
     orcadDeployment: { sshTargetId: 'id-' + i, sshTargetGeneration: 1 }
   }))
   const reads: DiskSample[] = []
-  const pending: { alias: string; generation: number | null; at: number; resolve: (disk: DiskReading | null) => void }[] = []
+  const memoryReads: MemoryReading[] = []
+  const pending: { alias: string; generation: number | null; at: number; resolve: (disk: DiskReading | null, cgroup?: CgroupSample | null) => void }[] = []
   let plugin = false
   let seq = 0
   let hostsAvailable = true
@@ -44,6 +46,7 @@ function simulate(count = 1, sshRunner?: SshDiskRunner) {
         updates++
       },
       onDiskReading: (r) => reads.push(r),
+      onMemoryReading: (r) => memoryReads.push(r),
       async run(args) {
         if (args[0] === 'environment') return okResult(envelope({ environments: envs }))
         if (args[0] === 'host') {
@@ -58,7 +61,7 @@ function simulate(count = 1, sshRunner?: SshDiskRunner) {
           )
         }
         if (args[0] === 'diagnostics')
-          return okResult(diagnosticsFor({ collectedAt: now, runtimeId: 'runtime-' + machineOf([...args]) }))
+          return okResult(diagnosticsFor({ collectedAt: now, memoryPercent: hostMemoryPercent, runtimeId: 'runtime-' + machineOf([...args]) }))
         if (args[0] === 'plugin' && args[1] === 'logs') {
           const line = encodeBeacon(
             localSample({ t: now, system: { disk: { ...disk, spaceAgeMs: now - spaceAt }, net: null, gpu: null, battery: null } }),
@@ -75,7 +78,9 @@ function simulate(count = 1, sshRunner?: SshDiskRunner) {
         )
       },
       sshRunner: sshRunner ?? {
-        read: (alias, generation) => new Promise((resolve) => pending.push({ alias, generation, at: now, resolve })),
+        read: async () => { throw new Error('poller must use the combined probe') },
+        readMetrics: (alias, generation) => new Promise(resolve => pending.push({ alias, generation, at: now,
+          resolve: (disk, cgroup = null) => resolve(disk || cgroup ? { disk, cgroup } : null) })),
         clearRejectedHosts() {},
         stop() {
           stopped = true
@@ -91,6 +96,7 @@ function simulate(count = 1, sshRunner?: SshDiskRunner) {
     pending,
     reads,
     history,
+    memoryReads,
     now: () => now,
     updates: () => updates,
     hosts: () => hosts,
@@ -324,4 +330,57 @@ describe('Basic Linux SSH scheduling', () => {
     assert.equal(s.reads[1]!.at - s.reads[0]!.at, 60000)
     s.poller.stop()
   })
+})
+
+test('SSH cgroup readings drive health, baseline and history with disk hidden, then expire', async () => {
+  const s = simulate(1, undefined, 99)
+  const memory = { total: 800, used: 80, available: 720, percent: 10 }
+  let cpu = { usageNs: 5000000000n, uptimeNs: 10000000000n, cores: 1.5 }
+  const state = () => s.poller.stateOf('env-0')!
+  const readings = () => s.memoryReads.filter(r => r.id === 'env-0')
+  const settle = async () => { await s.poller.whenIdle(); await flush() }
+  s.poller.updateSettings(readSettings({ showDisk: false }))
+  s.poller.heartbeat()
+  await flush()
+  assert.equal(readings().length, 0, 'await the first probe before alerting on host diagnostics')
+  s.pending[0]!.resolve(disk, { memory, cpu })
+  await settle()
+  assert.deepEqual([state().memory?.used, state().health.memory, state().host.cores, state().cpu.source, state().cpu.percent],
+    [80, 'ok', 1.5, 'sampler', null])
+  assert.deepEqual([state().system, s.history().at(-1)?.mem, s.history().at(-1)?.cpu, readings().length], [undefined, 10, null, 1])
+  await s.advance(3000)
+  assert.equal(s.pending.length, 2)
+  cpu = { ...cpu, usageNs: cpu.usageNs + 2250000000n, uptimeNs: cpu.uptimeNs + 3000000000n }
+  s.pending[1]!.resolve(disk, { memory, cpu })
+  await settle()
+  assert.equal(state().cpu.percent, 50)
+  assert.equal(s.history().at(-1)?.cpu, 50)
+  await s.advance(5000)
+  assert.equal(s.pending.length, 2, 'back to regular cadence after the second sample')
+  assert.deepEqual(readings().map(r => [r.level, r.memory?.percent]), [['ok', 10], ['ok', 10]])
+  assert.ok(s.history().every(p => p.du === undefined && !p.cpuEst && p.mem === 10))
+  assert.equal(s.reads.length, 0)
+  s.poller.retry('env-0')
+  await flush()
+  s.pending.at(-1)!.resolve(null, { memory, cpu: { ...cpu, usageNs: 1n, uptimeNs: cpu.uptimeNs + 1n } })
+  await settle()
+  assert.equal(state().cpu.percent, null)
+  s.pause()
+  await s.advance(300000)
+  assert.deepEqual([state().host.cores, state().memory?.source, state().cpu.source], [8, 'orca', 'load'])
+  s.poller.stop()
+})
+
+test('failed and unlimited initial probes release the pending host diagnostic once', async () => {
+  for (const result of [disk, null]) {
+    const s = simulate(1, undefined, 99)
+    s.poller.heartbeat()
+    await flush()
+    s.pending[0]!.resolve(result)
+    await s.poller.whenIdle()
+    s.poller.updateSettings(readSettings({}))
+    assert.deepEqual(s.memoryReads.filter(r => r.id === 'env-0').map(r => r.level), ['critical'])
+    assert.deepEqual([s.poller.stateOf('env-0')?.cpu.source, s.poller.stateOf('env-0')?.host.cores], ['load', 8])
+    s.poller.stop()
+  }
 })

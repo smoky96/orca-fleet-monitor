@@ -6,6 +6,7 @@ import { compareVolumes, DEFAULT_DISK_HEALTH, diskSettings, volumeAssessment } f
 import { clipText } from './bounds.ts'
 import { createProcessRunner, type CommandResult } from './cli.ts'
 import { DISK_FS, namesBetter, skippedMount, unescapeMount } from './linux-system.ts'
+import { CGROUP_AWK, CGROUP_FILES, CGROUP_LIMIT, parseCgroup, type CgroupSample } from './linux-cgroup.ts'
 import { MAX_VOLUMES, VOLUME_NAME_MAX } from './mac-system.ts'
 import type { DiskReading, VolumeReading } from './model.ts'
 import { isSshAlias } from './parse.ts'
@@ -14,8 +15,8 @@ import type { DiskHealthSettings } from './settings.ts'
 const DF = '__FLEET_DF__'
 const FILES = '__FLEET_NONDIR__'
 const LIMIT = 128 * 1024
-export const REMOTE_DISK_COMMAND = [
-  '[ "$(uname -s)" = Linux ] || exit 0',
+const ONLY_LINUX = '[ "$(uname -s)" = Linux ] || exit 0'
+const DISK_COMMAND = [
   'export LC_ALL=C',
   'cat /proc/self/mountinfo || exit 1',
   'echo __FLEET_DF__',
@@ -23,6 +24,30 @@ export const REMOTE_DISK_COMMAND = [
   'echo __FLEET_NONDIR__',
   'while read -r id parent dev root p rest; do [ -d "$(printf \'%b\' "$p")" ] || printf \'%s\\n\' "$p"; done </proc/self/mountinfo'
 ].join('; ')
+
+export const REMOTE_DISK_COMMAND = [ONLY_LINUX, DISK_COMMAND].join('; ')
+const CGROUP = '__FLEET_CGROUP__'
+const CGROUP_SEPARATOR = new RegExp('^' + CGROUP + '\\r?\\n', 'm')
+// Isolate disk failures so a missing df cannot discard a valid CPU or memory reading.
+export const REMOTE_METRICS_COMMAND = [
+  ONLY_LINUX,
+  '( ' + DISK_COMMAND + ' )',
+  'echo ' + CGROUP,
+  "LC_ALL=C awk '" + CGROUP_AWK + "' " + CGROUP_FILES.join(' ') + ' 2>/dev/null || :'
+].join('; ')
+
+export type RemoteMetrics = { disk: DiskReading | null; cgroup: CgroupSample | null }
+export function parseRemoteMetrics(stdout: string, settings = DEFAULT_DISK_HEALTH): RemoteMetrics | null {
+  if (Buffer.byteLength(stdout) > LIMIT + CGROUP_LIMIT) return null
+  const separator = CGROUP_SEPARATOR.exec(stdout)
+  if (!separator) {
+    const disk = parseRemoteLinuxDisk(stdout, settings)
+    return disk ? { disk, cgroup: null } : null
+  }
+  const disk = parseRemoteLinuxDisk(stdout.slice(0, separator.index), settings)
+  const cgroup = parseCgroup(stdout.slice(separator.index + separator[0].length))
+  return disk || cgroup ? { disk, cgroup } : null
+}
 
 type Mount = { device: string; source: string; type: string; root: string; path: string }
 type Volume = Mount & VolumeReading
@@ -220,14 +245,12 @@ export async function exactConfigHost(alias: string, directory = path.join(homed
   return read(path.join(directory, 'config'), 0).catch(() => false)
 }
 
+type ReadSsh<T> = (
+  alias: string, generation: number | null, explicit: boolean, settings: DiskHealthSettings, current: () => boolean
+) => Promise<T | null>
 export type SshDiskRunner = {
-  read(
-    alias: string,
-    generation: number | null,
-    explicit: boolean,
-    settings: DiskHealthSettings,
-    current: () => boolean
-  ): Promise<DiskReading | null>
+  read: ReadSsh<DiskReading>
+  readMetrics: ReadSsh<RemoteMetrics>
   clearRejectedHosts(): void
   stop(): void
 }
@@ -251,7 +274,7 @@ export function createSshDiskRunner(
       process.platform === 'win32'
         ? path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'OpenSSH', 'ssh.exe')
         : '/usr/bin/ssh',
-    { maxOutputBytes: LIMIT }
+    { maxOutputBytes: LIMIT + CGROUP_LIMIT }
   ),
   configuredHost = exactConfigHost,
   now = () => performance.now()
@@ -260,35 +283,43 @@ export function createSshDiskRunner(
   const checked = new Map<string, number>()
   let rejectionEpoch = 0
   let stopped = false
+  const run = async (command: string, alias: string, generation: number | null, explicit: boolean, current: () => boolean) => {
+    if (stopped || !current() || !isSshAlias(alias)) return null
+    const key = JSON.stringify([alias, generation])
+    const cached = checked.get(key)
+    if (!explicit && cached !== Infinity) {
+      if (cached !== undefined && now() < cached) return null
+      const epoch = rejectionEpoch
+      const answer = await runner.run(['-G', '--', alias], { timeoutMs: 5000 })
+      if (stopped || !current()) return null
+      let valid = false
+      if (ok(answer)) {
+        const host = /^hostname\s+(\S+)$/im.exec(answer.stdout)?.[1]?.toLowerCase()
+        const candidate = alias.split('@').at(-1)!.toLowerCase()
+        const proxy = /^(?:proxycommand|proxyjump)[ \t]+(?!none\s*$)\S.*$/im.test(answer.stdout)
+        valid = !!host && (host !== candidate || proxy || (await configuredHost(candidate)))
+      }
+      if (stopped || !current()) return null
+      // A late failure must not undo a reset or a concurrent successful check.
+      if (!valid && (epoch !== rejectionEpoch || checked.get(key) === Infinity)) return null
+      checked.delete(key)
+      if (checked.size >= MAX_CHECKED_HOSTS) checked.delete(checked.keys().next().value!)
+      checked.set(key, valid ? Infinity : now() + HOST_RECHECK_MS)
+      if (!valid) return null
+    }
+    const answer = await runner.run([...SSH_OPTIONS.flatMap((o) => ['-o', o]), '-n', '--', alias, command], {
+      timeoutMs: 15_000
+    })
+    return ok(answer) && current() && !stopped ? answer.stdout : null
+  }
   return {
     async read(alias, generation, explicit, settings, current) {
-      if (stopped || !current() || !isSshAlias(alias)) return null
-      const key = JSON.stringify([alias, generation])
-      const cached = checked.get(key)
-      if (!explicit && cached !== Infinity) {
-        if (cached !== undefined && now() < cached) return null
-        const epoch = rejectionEpoch
-        const answer = await runner.run(['-G', '--', alias], { timeoutMs: 5000 })
-        if (stopped || !current()) return null
-        let valid = false
-        if (ok(answer)) {
-          const host = /^hostname\s+(\S+)$/im.exec(answer.stdout)?.[1]?.toLowerCase()
-          const candidate = alias.split('@').at(-1)!.toLowerCase()
-          const proxy = /^(?:proxycommand|proxyjump)[ \t]+(?!none\s*$)\S.*$/im.test(answer.stdout)
-          valid = !!host && (host !== candidate || proxy || (await configuredHost(candidate)))
-        }
-        if (stopped || !current()) return null
-        // A late failure must not undo a reset or a concurrent successful check.
-        if (!valid && (epoch !== rejectionEpoch || checked.get(key) === Infinity)) return null
-        checked.delete(key)
-        if (checked.size >= MAX_CHECKED_HOSTS) checked.delete(checked.keys().next().value!)
-        checked.set(key, valid ? Infinity : now() + HOST_RECHECK_MS)
-        if (!valid) return null
-      }
-      const answer = await runner.run([...SSH_OPTIONS.flatMap((o) => ['-o', o]), '-n', '--', alias, REMOTE_DISK_COMMAND], {
-        timeoutMs: 15_000
-      })
-      return ok(answer) && current() && !stopped ? parseRemoteLinuxDisk(answer.stdout, settings) : null
+      const stdout = await run(REMOTE_DISK_COMMAND, alias, generation, explicit, current)
+      return stdout === null ? null : parseRemoteLinuxDisk(stdout, settings)
+    },
+    async readMetrics(alias, generation, explicit, settings, current) {
+      const stdout = await run(REMOTE_METRICS_COMMAND, alias, generation, explicit, current)
+      return stdout === null ? null : parseRemoteMetrics(stdout, settings)
     },
     clearRejectedHosts() {
       rejectionEpoch++

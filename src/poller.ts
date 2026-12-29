@@ -33,6 +33,7 @@ import { clipText, isPluginKey, TEXT_LIMITS } from './bounds.ts'
 import type { CommandResult, CommandRunner } from './cli.ts'
 import { MAC_FIGURES_MAX_AGE_MS, memoryElevated, memoryReasons, memorySummary, type HealthSettings, type MemoryRules } from './health.ts'
 import { assessDisk, DEFAULT_DISK_HEALTH } from '../panel/disk.mjs'
+import { cgroupCpuPercent, type CgroupCpu, type CgroupReading } from './linux-cgroup.ts'
 import { hostMappings, type SshDiskRunner } from './ssh-disk.ts'
 import type { DiskHealthSettings } from './settings.ts'
 import { SYSTEM_MAX_AGE } from './mac-system.ts'
@@ -189,7 +190,12 @@ type Slot = {
   sshFailures: number
   sshDisk: DiskReading | null
   sshDiskAt: number | null
-  sshDiskSeq: number
+  sshCgroup: CgroupReading | null
+  sshCgroupAt: number | null
+  sshBaseline: CgroupCpu | null
+  sshChecked: boolean
+  /** A diagnostic received before the first SSH sample established the memory source. */
+  pendingDiag: boolean
   sshEpoch: number
   lastSpace: { at: number; source: string } | null
   busy: boolean
@@ -361,12 +367,13 @@ export class FleetPoller {
     const ceiling = now + this.intervalMs(now)
     for (const slot of this.slots.values()) {
       const mappingChanged = this.sshAlias(slot, this.sshTargets, previousOverrides)?.alias !== this.sshAlias(slot)?.alias
-      if (mappingChanged || !settings.sshDisk) this.invalidateSsh(slot, mappingChanged)
+      if (mappingChanged || !settings.sshDisk) this.invalidateSsh(slot, true)
       if (slot.failures === 0) {
         slot.due.diag = Math.min(slot.due.diag, ceiling)
         slot.due.beacon = Math.min(slot.due.beacon, ceiling)
       }
       this.remerge(slot, false)
+      if (slot.pendingDiag) this.diagReading(slot)
     }
     this.changed()
   }
@@ -448,9 +455,18 @@ export class FleetPoller {
     if (this.lastTickAt !== null && now - this.lastTickAt > TICK_GAP_MS) this.resumedAt = now
     this.lastTickAt = now
     for (const slot of [...this.slots.values()]) {
-      if (slot.sshDiskAt !== null && now - slot.sshDiskAt >= this.sshTtl()) {
-        slot.sshDisk = null
-        slot.sshDiskAt = null
+      const diskExpired = slot.sshDiskAt !== null && now - slot.sshDiskAt >= this.sshTtl()
+      const cgroupExpired = slot.sshCgroupAt !== null && now - slot.sshCgroupAt >= this.sshTtl()
+      if (diskExpired || cgroupExpired) {
+        if (diskExpired) {
+          slot.sshDisk = null
+          slot.sshDiskAt = null
+        }
+        if (cgroupExpired) {
+          slot.sshCgroup = null
+          slot.sshCgroupAt = null
+          slot.sshBaseline = null
+        }
         this.remerge(slot, false)
         this.changed()
       }
@@ -488,6 +504,10 @@ export class FleetPoller {
 
   private invalidateSsh(slot: Slot, reset: boolean): void {
     slot.sshEpoch++
+    slot.sshCgroup = null
+    slot.sshCgroupAt = null
+    slot.sshBaseline = null
+    slot.sshChecked = false
     slot.sshDisk = null
     slot.sshDiskAt = null
     if (reset) {
@@ -529,23 +549,48 @@ export class FleetPoller {
     slot.sshBusy = true
     this.sshRunning++
     try {
-      const disk = await this.deps.sshRunner!.read(target.alias, slot.sshTargetGeneration, target.explicit, this.settings.diskHealth ?? DEFAULT_DISK_HEALTH, current).catch(() => null)
+      const metrics = await this.deps.sshRunner!.readMetrics(target.alias, slot.sshTargetGeneration, target.explicit,
+        this.settings.diskHealth ?? DEFAULT_DISK_HEALTH, current).catch(() => null)
       if (!current()) return
       const now = this.deps.now()
-      const volume = assessDisk(disk, this.settings.diskHealth)
-      if (!disk || !volume || now - started >= this.sshTtl()) {
+      slot.sshChecked = true
+      if (!metrics || now - started >= this.sshTtl()) {
         slot.sshFailures++
         slot.sshDue = now + Math.min(300_000, SSH_DISK_INTERVAL_MS * 2 ** (slot.sshFailures - 1))
+        if (slot.pendingDiag) this.diagReading(slot)
         return
       }
+      const { disk, cgroup } = metrics
+      const cpu = cgroup?.cpu ?? null
+      const percent = cpu ? cgroupCpuPercent(slot.sshBaseline, cpu) : null
+      const needsBaseline = cpu && cpu.usageNs !== null && cpu.uptimeNs !== null && percent === null
+      slot.sshBaseline = cpu
+      slot.sshCgroup = cgroup ? { memory: cgroup.memory, cpu: cpu ? { cores: cpu.cores, percent } : null } : null
+      slot.sshCgroupAt = cgroup ? now : null
       slot.sshFailures = 0
-      slot.sshDue = now + Math.max(SSH_DISK_INTERVAL_MS, this.intervalMs(now))
-      slot.sshDisk = disk
-      slot.sshDiskAt = now
-      slot.sshDiskSeq++
-      slot.history.recordDisk(now, volume.usedPct)
+      slot.sshDue = now + (needsBaseline ? 3_000 : Math.max(SSH_DISK_INTERVAL_MS, this.intervalMs(now)))
+      const volume = this.settings.showDisk !== false ? assessDisk(disk, this.settings.diskHealth) : null
+      if (disk && volume) {
+        slot.sshDisk = disk
+        slot.sshDiskAt = now
+      }
       this.remerge(slot, false)
-      this.deps.onDiskReading?.({ id: slot.id, name: slot.name, at: now, volume })
+      if (cgroup) {
+        const point = historyPointOf(slot.state, now, this.settings.diskHealth)
+        if (point) {
+          if (!volume) delete point.du
+          slot.history.recordCgroup(point)
+        }
+        if (cgroup.memory) {
+          const memory = slot.state.memory
+          this.deps.onMemoryReading?.({ id: slot.id, name: slot.name, at: now, level: this.levelOf(memory), memory })
+        }
+      }
+      if (slot.pendingDiag) this.diagReading(slot)
+      if (volume) {
+        if (!cgroup) slot.history.recordDisk(now, volume.usedPct)
+        this.deps.onDiskReading?.({ id: slot.id, name: slot.name, at: now, volume })
+      }
       this.changed()
     } finally {
       slot.sshBusy = false
@@ -556,6 +601,7 @@ export class FleetPoller {
   }
 
   private spaceReading(slot: Slot, disk: DiskReading | null | undefined, sampleTime: number, workerTime: number, source: string): void {
+    if (this.settings.showDisk === false) return
     const volume = assessDisk(disk, this.settings.diskHealth)
     if (!volume || !disk) return
     const age = (disk.volumes?.length ? disk.volumesAgeMs ?? disk.spaceAgeMs : disk.spaceAgeMs) ?? 0
@@ -752,6 +798,9 @@ export class FleetPoller {
       this.nameDue = done + (name ? LOCAL_NAME_INTERVAL_MS : LOCAL_NAME_RETRY_MS)
     } finally {
       this.nameBusy = false
+      if (!this.stopped) {
+        for (const slot of this.slots.values()) if (slot.pendingDiag) this.diagReading(slot)
+      }
       this.finishJob('main')
     }
   }
@@ -843,7 +892,7 @@ export class FleetPoller {
       if (slot.kind === 'remote') {
         // One missed read keeps the last data; a second, or never having connected, is offline.
         if (slot.failures >= 2 || slot.status !== 'online') {
-          this.invalidateSsh(slot, false)
+          this.invalidateSsh(slot, true)
           slot.status = 'offline'
           slot.beaconFresh = false
         }
@@ -1137,7 +1186,17 @@ export class FleetPoller {
    *  not the kernel's level); a strained or critical one counts. */
   private diagReading(slot: Slot): void {
     const state = slot.state
-    if (!state.online || state.memory?.source !== 'orca' || slot.diagAt === null || slot.diagFed === slot.diagAt) return
+    slot.pendingDiag = false
+    if (!state.online || slot.diagAt === null || slot.diagFed === slot.diagAt) return
+    if (state.memory?.source !== 'orca') return
+    // Discovery starts with diagnostics. Wait for the first SSH result before alerting on
+    // those host-wide figures; a failed probe releases the normal diagnostic reading.
+    if (this.deps.sshRunner && this.settings.sshDisk && slot.kind === 'remote' && !slot.beaconFresh &&
+        !slot.sshChecked && (slot.platform === null || slot.platform === 'linux') &&
+        (this.sshAlias(slot) || (slot.sshTargetId && (this.hostsChecked === -Infinity || this.nameBusy)))) {
+      slot.pendingDiag = true
+      return
+    }
     slot.diagFed = slot.diagAt
     let level = this.levelOf(state.memory)
     if (slot.ownReadings && level !== 'strained' && level !== 'critical') level = null
@@ -1148,7 +1207,7 @@ export class FleetPoller {
   private localReading(slot: Slot, now: number): void {
     const memory = slot.state.memory
     if (memory?.source === 'sampler') {
-      slot.ownReadings = true
+      slot.ownReadings = !!memory.mac
       const carried = memory.mac?.pressureAgeMs !== undefined
       this.deps.onMemoryReading?.({ id: slot.id, name: slot.name, level: carried ? null : this.levelOf(memory), at: now, memory })
     } else if (memory?.source === 'orca') {
@@ -1206,7 +1265,7 @@ export class FleetPoller {
     const diagMemory = memory ? (memory.kind === 'used' ? (memory.pressurePercent ?? null) : memory.percent) : null
     let rewritten = false
     for (const r of records) {
-      if (r.run !== latest.run || r.seq <= after || r.seq >= latest.seq || r.cpu === null) continue
+      if (r.run !== latest.run || r.seq <= after || r.seq >= latest.seq || (r.cpu === null && r.cgroupUsed === undefined)) continue
       const t = r.t - offset
       // Written before the remote's clock was set back: it would land in the future here.
       if (t > now) continue
@@ -1214,6 +1273,7 @@ export class FleetPoller {
       // os.freemem() on other systems); for a beacon just missed between two reads, the
       // diagnostics reading, which is at most that old; else none. RAM in use only from a Mac's.
       const point = beaconPoint(r, offset, now - t <= FULL_TIER_DIAG_MIN_MS ? diagMemory : null, this.settings.diskHealth)
+      if (this.settings.showDisk === false) delete point.du
       if (slot.history.insertMissing(point, now, BEACON_POINT_SPACING_MS) && t < now - POSTED_WINDOW_MS) {
         rewritten = true
       }
@@ -1294,7 +1354,9 @@ export class FleetPoller {
       kind,
       runtimeId,
       sshTargetId: null, sshTargetGeneration: null, platform: null,
-      sshBusy: false, sshDue: 0, sshFailures: 0, sshDisk: null, sshDiskAt: null, sshDiskSeq: 0, sshEpoch: 0, lastSpace: null,
+      sshBusy: false, sshDue: 0, sshFailures: 0, sshDisk: null, sshDiskAt: null,
+      sshCgroup: null, sshCgroupAt: null, sshBaseline: null, sshChecked: false, pendingDiag: false,
+      sshEpoch: 0, lastSpace: null,
       busy: false,
       callStartedAt: null,
       callFailed: false,
@@ -1391,6 +1453,7 @@ export class FleetPoller {
           : null,
       lost: slot.lost,
       sshDisk: slot.sshDisk,
+      sshCgroup: slot.sshCgroup,
       showDisk: this.settings.showDisk,
       diskHealth: this.settings.diskHealth,
       health: this.settings.health,
@@ -1406,6 +1469,7 @@ export class FleetPoller {
       // SSH records its own samples on arrival. A Basic diagnostic may carry cached space.
       const sampleState = slot.state.tier === 'basic' && slot.sshDisk ? { ...slot.state, system: undefined } : slot.state
       const point = historyPointOf(sampleState, pointAt, this.settings.diskHealth)
+      if (point && this.settings.showDisk === false) delete point.du
       if (point) slot.history.add(point, now, Math.min(1_000, this.settings.fastIntervalMs / 2))
       // This computer's memory reading arrives with each sample (a remote's, with each beacon and
       // diagnostics read: judgeBeacons, diagReading).

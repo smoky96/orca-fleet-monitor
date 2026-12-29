@@ -63,6 +63,16 @@ export class HistoryRing {
     return true
   }
 
+  /** A measured SSH point supersedes a diagnostic estimate from the same tick. */
+  recordCgroup(point: HistoryPoint): void {
+    const newest = this.last()
+    if (newest && newest.t === point.t) {
+      this.points[this.points.length - 1] = { ...point, ...(point.du == null && newest.du != null ? { du: newest.du } : {}) }
+    } else {
+      this.add(point, point.t)
+    }
+  }
+
   recordDisk(t: number, du: number): boolean {
     if (!Number.isFinite(t) || !Number.isFinite(du) || du < 0 || du > 100) return false
     const newest = this.last()
