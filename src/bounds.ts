@@ -14,6 +14,9 @@ export const TEXT_LIMITS = {
   message: 500
 } as const
 
+/** Largest logical core count accepted from host diagnostics and beacons. */
+export const MAX_CORES = 4_096
+
 /** Most entries kept from one list in a CLI answer. */
 export const COUNT_LIMITS = {
   /** `orca environment list`: each entry becomes a polled machine. */

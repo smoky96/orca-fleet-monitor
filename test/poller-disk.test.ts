@@ -6,7 +6,7 @@ import type { CgroupSample } from '../src/linux-cgroup.ts'
 import type { DiskSample, MemoryReading } from '../src/alerts.ts'
 import type { DiskReading, LocalSample } from '../src/model.ts'
 import { readSettings } from '../src/settings.ts'
-import { diagnosticsFor, envelope, flush, localSample, machineOf, okResult } from './helpers.ts'
+import { diagnosticsFor, envelope, flush, localSample, machineOf, okResult, timeoutResult } from './helpers.ts'
 
 const disk: DiskReading = { totalBytes: 100e9, usedBytes: 97e9, readBytesPerSec: null, writeBytesPerSec: null }
 function simulate(count = 1, sshRunner?: SshDiskRunner, hostMemoryPercent = 40) {
@@ -26,9 +26,11 @@ function simulate(count = 1, sshRunner?: SshDiskRunner, hostMemoryPercent = 40) 
   const reads: DiskSample[] = []
   const memoryReads: MemoryReading[] = []
   const pending: { alias: string; generation: number | null; at: number; resolve: (disk: DiskReading | null, cgroup?: CgroupSample | null) => void }[] = []
+  let remoteOnline = true
   let plugin = false
   let seq = 0
   let hostsAvailable = true
+  let hostListWait: Promise<void> | undefined
   let spaceAt = now
   const history = () =>
     poller
@@ -51,6 +53,7 @@ function simulate(count = 1, sshRunner?: SshDiskRunner, hostMemoryPercent = 40) 
         if (args[0] === 'environment') return okResult(envelope({ environments: envs }))
         if (args[0] === 'host') {
           hosts++
+          if (hostListWait) await hostListWait
           return okResult(
             envelope({
               hosts: [
@@ -60,6 +63,7 @@ function simulate(count = 1, sshRunner?: SshDiskRunner, hostMemoryPercent = 40) 
             })
           )
         }
+        if (args[0] === 'diagnostics' && args.includes('--environment') && !remoteOnline) return timeoutResult()
         if (args[0] === 'diagnostics')
           return okResult(diagnosticsFor({ collectedAt: now, memoryPercent: hostMemoryPercent, runtimeId: 'runtime-' + machineOf([...args]) }))
         if (args[0] === 'plugin' && args[1] === 'logs') {
@@ -108,6 +112,12 @@ function simulate(count = 1, sshRunner?: SshDiskRunner, hostMemoryPercent = 40) 
     refreshSpace: () => {
       spaceAt = now
     },
+    delayHostList: () => {
+      let release!: () => void
+      hostListWait = new Promise(resolve => { release = resolve })
+      return release
+    },
+    remoteOnline: (online: boolean) => { remoteOnline = online },
     hostsAvailable: (value: boolean) => {
       hostsAvailable = value
     },
@@ -340,11 +350,21 @@ test('SSH cgroup readings drive health, baseline and history with disk hidden, t
   const readings = () => s.memoryReads.filter(r => r.id === 'env-0')
   const settle = async () => { await s.poller.whenIdle(); await flush() }
   s.poller.updateSettings(readSettings({ showDisk: false }))
+  const releaseHosts = s.delayHostList()
   s.poller.heartbeat()
   await flush()
   assert.equal(readings().length, 0, 'await the first probe before alerting on host diagnostics')
+  assert.ok(s.history().some(p => p.mem === 99 && p.cpuEst))
+  await s.advance(1500)
+  assert.equal(s.pending.length, 0)
+  releaseHosts()
+  await flush()
+  await s.advance(1700)
+  const revision = s.poller.historyRevision()
   s.pending[0]!.resolve(disk, { memory, cpu })
   await settle()
+  assert.ok(s.poller.historyRevision() > revision)
+  assert.ok(s.history().every(p => p.mem !== 99 && !p.cpuEst))
   assert.deepEqual([state().memory?.used, state().health.memory, state().host.cores, state().cpu.source, state().cpu.percent],
     [80, 'ok', 1.5, 'sampler', null])
   assert.deepEqual([state().system, s.history().at(-1)?.mem, s.history().at(-1)?.cpu, readings().length], [undefined, 10, null, 1])
@@ -367,7 +387,19 @@ test('SSH cgroup readings drive health, baseline and history with disk hidden, t
   assert.equal(state().cpu.percent, null)
   s.pause()
   await s.advance(300000)
-  assert.deepEqual([state().host.cores, state().memory?.source, state().cpu.source], [8, 'orca', 'load'])
+  assert.deepEqual([state().host.cores, state().memory, state().cpu.percent, state().health.memory], [null, null, null, null])
+  s.poller.heartbeat()
+  await flush()
+  s.pending.at(-1)!.resolve(disk)
+  await settle()
+  assert.deepEqual([state().host.cores, state().memory, state().cpu.percent], [null, null, null])
+  assert.ok(readings().every(r => r.level === 'ok'))
+  assert.ok(s.history().every(p => p.mem !== 99 && !p.cpuEst))
+  s.poller.retry('env-0')
+  await flush()
+  s.pending.at(-1)!.resolve(disk, { memory, cpu })
+  await settle()
+  assert.deepEqual([state().memory?.percent, state().host.cores, state().cpu.percent], [10, 1.5, null])
   s.poller.stop()
 })
 
@@ -380,7 +412,79 @@ test('failed and unlimited initial probes release the pending host diagnostic on
     await s.poller.whenIdle()
     s.poller.updateSettings(readSettings({}))
     assert.deepEqual(s.memoryReads.filter(r => r.id === 'env-0').map(r => r.level), ['critical'])
+    assert.ok(s.history().some(p => p.mem === 99 && p.cpuEst))
     assert.deepEqual([s.poller.stateOf('env-0')?.cpu.source, s.poller.stateOf('env-0')?.host.cores], ['load', 8])
     s.poller.stop()
   }
+})
+
+
+test('confirm each SSH resource separately, retain disk history, reset on target generation change', async () => {
+  const s = simulate(1, undefined, 99)
+  const memory = { total: 800, used: 80, available: 720, percent: 10 }
+  const cpu = { cores: 128, usageNs: 100n, uptimeNs: 1000n }
+  const state = () => s.poller.stateOf('env-0')!
+  const retry = async () => { s.poller.retry('env-0'); await flush() }
+  s.poller.heartbeat()
+  await flush()
+  s.pending[0]!.resolve(disk)
+  await s.poller.whenIdle()
+  const previous = s.now()
+  await s.advance(6000)
+  await retry()
+  s.pending.at(-1)!.resolve(disk, { memory, cpu: null })
+  await s.poller.whenIdle()
+  assert.deepEqual([state().memory?.percent, state().cpu.source], [10, 'load'])
+  assert.deepEqual(s.history().find(p => p.t === previous), { t: previous, cpu: 25, mem: null, du: 97, cpuEst: true })
+  await s.advance(6000)
+  await retry()
+  s.pending.at(-1)!.resolve(disk, { memory: null, cpu })
+  await s.poller.whenIdle()
+  assert.deepEqual([state().memory, state().host.cores, state().cpu.percent], [null, 8, null])
+  assert.deepEqual(s.history().find(p => p.t === previous), { t: previous, cpu: null, mem: null, du: 97 })
+  assert.ok(s.history().some(p => p.mem === 10))
+  await s.advance(3000)
+  s.pending.at(-1)!.resolve(disk, { memory: null, cpu: { ...cpu, usageNs: 4100n, uptimeNs: 2000n } })
+  await s.poller.whenIdle()
+  assert.deepEqual([state().host.cores, state().cpu.percent], [8, 50])
+  s.poller.updateSettings(readSettings({ sshDisk: false }))
+  const calls = s.pending.length
+  await s.advance(60000)
+  assert.equal(s.pending.length, calls)
+  assert.deepEqual([state().memory, state().host.cores, state().cpu.percent], [null, null, null])
+  s.envs[0]!.orcadDeployment.sshTargetGeneration++
+  await s.advance(60000)
+  assert.deepEqual([state().memory?.percent, state().host.cores, state().cpu.source], [99, 8, 'load'])
+  s.poller.stop()
+})
+
+
+test('offline resets cgroup scope and fences the SSH answer from the previous connection', async () => {
+  const s = simulate(1, undefined, 99)
+  const state = () => s.poller.stateOf('env-0')!
+  const memory = { total: 800, used: 80, available: 720, percent: 10 }
+  s.poller.heartbeat()
+  await flush()
+  s.pending[0]!.resolve(disk, { memory, cpu: null })
+  await s.poller.whenIdle()
+  s.remoteOnline(false)
+  s.poller.retry('env-0')
+  await flush()
+  const late = s.pending.at(-1)!
+  s.poller.retry('env-0')
+  await flush()
+  assert.equal(state().status, 'offline')
+  const readings = s.memoryReads.length
+  late.resolve(disk, { memory, cpu: null })
+  await s.poller.whenIdle()
+  assert.equal(s.memoryReads.length, readings)
+  await s.advance(1500)
+  s.remoteOnline(true)
+  s.poller.retry('env-0')
+  await flush()
+  s.pending.at(-1)!.resolve(disk)
+  await s.poller.whenIdle()
+  assert.deepEqual([state().status, state().memory?.source, state().memory?.percent], ['online', 'orca', 99])
+  assert.ok(s.history().some(p => p.mem === 10), 'previous online cycle keeps its valid readings')
+  s.poller.stop()
 })

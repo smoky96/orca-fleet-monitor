@@ -311,7 +311,7 @@ describe('Linux cgroup probe', () => {
       ['1 0 0:1', scope, path.join(root, place).replaceAll(' ', '\\040'), 'rw -', type, 'none', flags].join(' ')
     const probe = async (members: string[], mounts: string[]) => {
       const files = await Promise.all([put('cgroup', members.join('\n')), put('mountinfo', mounts.join('\n')),
-        put('meminfo', 'MemTotal: 2048 kB'), put('uptime', '100.01 42.00')])
+        put('meminfo', 'MemTotal: 2048 kB'), put('uptime', '100.01 42.00'), put('stat', 'cpu 0 0\ncpu0 0 0\ncpu1 0 0')])
       return parseCgroup(execFileSync('awk', [CGROUP_AWK, ...files], { encoding: 'utf8', timeout: 2000 }))
     }
     try {
@@ -347,6 +347,20 @@ describe('Linux cgroup probe', () => {
       await put('v2 tree/parent/leaf/cpu.stat', 'usage_usec 123456')
       const v2Mount = mount('v2 tree', '/', 'cgroup2', 'rw')
       assert.deepEqual(await probe(['0::/parent/leaf'], [v2Mount]), { memory, cpu: { ...cpu, usageNs: 123456000n } })
+      const hybrid = [...members, '0::/parent/leaf']
+      const unified = { memory, cpu: { ...cpu, usageNs: 123456000n } }
+      assert.deepEqual(await probe(hybrid, [v2Mount]), unified, 'v1 membership without a v1 mount')
+      assert.deepEqual(await probe(hybrid, [mount('missing', scope, 'cgroup', 'rw,memory,cpu,cpuacct'), v2Mount]), unified)
+      // v1 has no inactive_file now. Only CPU can still use v1, including its own cpuacct counter.
+      assert.deepEqual(await probe(hybrid, [...mounts, v2Mount]), { memory, cpu })
+      await put('mem/memory.stat', 'inactive_file 50')
+      await put('cpu/cpu.cfs_quota_us', '-1')
+      assert.deepEqual(await probe(hybrid, [...mounts, v2Mount]), {
+        memory: { total: 1000, used: 300, available: 700, percent: 30 }, cpu: unified.cpu
+      })
+      await put('v2 tree/cpu.max', '350000 100000')
+      await put('v2 tree/parent/cpu.max', 'max 100000')
+      assert.equal((await probe(hybrid, [v2Mount]))?.cpu?.cores, 2, 'only two host CPUs are online')
       assert.equal(await probe(['0::/../parent'], [v2Mount]), null)
       await put('mem/memory.limit_in_bytes', '9223372036854771712')
       await put('mem/memory.stat', 'inactive_file 0')

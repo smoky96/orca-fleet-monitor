@@ -245,12 +245,15 @@ test('a read that never answers is given up on after 2.75 s, and the next sample
   assert.equal(sampler.sample().macMemory?.used, 13 * 2 ** 30)
 })
 
-test('Linux cgroup samples override os readings per resource and reset on loss of quota', async () => {
+test('Linux cgroup read failures withhold confirmed resources and reset the CPU baseline', async () => {
   const source = { ...macSource(() => 1000), platform: () => 'linux' }
   const cpu = { usageNs: 1000n, uptimeNs: 10000n, cores: 0.5 }
   const memory = { total: 2000, used: 400, available: 1600, percent: 20 }
   let enabled = true
-  source.readCgroup = async () => enabled ? { cpu: { ...cpu }, memory } : null
+  source.readCgroup = async () => {
+    if (!enabled) throw new Error('cgroup temporarily unreadable')
+    return { cpu: { ...cpu }, memory }
+  }
   const sampler = new LocalSampler(source)
   await sampler.prepare()
   const first = sampler.sample()
@@ -261,9 +264,15 @@ test('Linux cgroup samples override os readings per resource and reset on loss o
   assert.deepEqual(sampler.sample().cpu, { total: 25, perCore: [] })
   enabled = false
   await sampler.prepare()
-  const host = sampler.sample()
-  assert.deepEqual([host.cores, host.quotaCores, host.memory.total, host.cgroupUsed], [1, undefined, source.totalmem(), undefined])
+  const missing = sampler.sample()
+  assert.deepEqual([missing.cpu, missing.quotaCores, missing.memory, missing.cgroupUsed], [null, null, { total: 0, free: 0 }, null])
   enabled = true
+  cpu.cores = 20
   await sampler.prepare()
-  assert.equal(sampler.sample().cpu, null)
+  const recovered = sampler.sample()
+  assert.deepEqual([recovered.quotaCores, recovered.cores, recovered.cpu, recovered.cgroupUsed], [1, 1, null, 400])
+  cpu.usageNs += 500n
+  cpu.uptimeNs += 1000n
+  await sampler.prepare()
+  assert.deepEqual(sampler.sample().cpu, { total: 50, perCore: [] })
 })

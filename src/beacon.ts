@@ -6,7 +6,7 @@
 // `gp`, `bt` and `pl` in 1.2; `wm` in 1.3; `fv` in 1.4) is optional, so an older Fleet Monitor on
 // either side keeps working.
 // The process list travels in lines of its own (src/process-line.ts), which beacon readers skip.
-import { clipText, COUNT_LIMITS, firstEntries, isPluginVersion, lastEntries } from './bounds.ts'
+import { clipText, COUNT_LIMITS, MAX_CORES, firstEntries, isPluginVersion, lastEntries } from './bounds.ts'
 import { groupsFit } from './core-groups.ts'
 import { isInterfaceName, MAX_VOLUMES, TEMP_MAX_C, TEMP_MIN_C, VOLUME_NAME_MAX } from './mac-system.ts'
 import type { BatteryReading, BeaconRecord, CoreGroup, DiskReading, GpuReading, LocalSample, MacMemory, MacSystem, NetReading, PressureLevel, TempReading, VolumeReading, WinMemory } from './model.ts'
@@ -33,8 +33,8 @@ type Wire = {
   m: string
   n: number
   /** Optional Linux cgroup working-set bytes and exact CFS quota in cores. */
-  cu?: number
-  cq?: number
+  cu?: number | null
+  cq?: number | null
   u: number
   c: number | null
   pc?: number[]
@@ -412,8 +412,6 @@ function kindOfWire(value: unknown): CoreGroup['kind'] | null {
   return null
 }
 
-/** Bounds on what a beacon may claim. Every value Fleet Monitor itself writes is inside them. */
-const MAX_CORES = 4_096
 /** A 4096-character line holds at most about 2,000 per-core values ("0,0,..."). */
 const MAX_PER_CORE = 2_048
 const MAX_UPTIME_SEC = 100 * 365 * 86_400
@@ -569,8 +567,8 @@ export function decodeBeacon(line: unknown, loggedAt: number | null = null): Bea
     release: str(w.rl, 64) ?? '',
     cpuModel: str(w.m, 128) ?? '',
     cores: quota || Math.min(MAX_CORES, Math.round(cores)),
-    ...(quota ? { quotaCores: quota } : {}),
-    ...(used !== null ? { cgroupUsed: used } : {}),
+    ...(quota ? { quotaCores: quota } : w.p === 'linux' && w.cq === null ? { quotaCores: null } : {}),
+    ...(used !== null ? { cgroupUsed: used } : w.p === 'linux' && w.cu === null ? { cgroupUsed: null } : {}),
     uptimeSec: Math.round(clamp(num(w.u) ?? 0, MAX_UPTIME_SEC)),
     cpu: cpu === null ? null : Math.min(100, Math.max(0, cpu)),
     perCore,

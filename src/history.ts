@@ -63,6 +63,26 @@ export class HistoryRing {
     return true
   }
 
+  /** Remove pre-discovery host readings for newly confirmed container resources. Keep
+   * independently measured fields (including disk space and the other resource). */
+  clearHostReadings(since: number, memory: boolean, cpu: boolean): boolean {
+    let changed = false
+    this.points = this.points.filter(point => {
+      if (point.t < since) return true
+      const clearMemory = memory && point.mem !== null
+      const clearCpu = cpu && point.cpu !== null
+      if (!clearMemory && !clearCpu) return true
+      changed = true
+      if (clearMemory) point.mem = null
+      if (clearCpu) {
+        point.cpu = null
+        delete point.cpuEst
+      }
+      return point.cpu !== null || point.mem !== null || point.ram != null || EXTRA_HISTORY_KEYS.some(key => point[key] != null)
+    })
+    return changed
+  }
+
   /** A measured SSH point supersedes a diagnostic estimate from the same tick. */
   recordCgroup(point: HistoryPoint): void {
     const newest = this.last()

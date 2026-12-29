@@ -33,7 +33,7 @@ import { clipText, isPluginKey, TEXT_LIMITS } from './bounds.ts'
 import type { CommandResult, CommandRunner } from './cli.ts'
 import { MAC_FIGURES_MAX_AGE_MS, memoryElevated, memoryReasons, memorySummary, type HealthSettings, type MemoryRules } from './health.ts'
 import { assessDisk, DEFAULT_DISK_HEALTH } from '../panel/disk.mjs'
-import { cgroupCpuPercent, type CgroupCpu, type CgroupReading } from './linux-cgroup.ts'
+import { boundCgroupCpu, cgroupCpuPercent, type CgroupCpu, type CgroupReading } from './linux-cgroup.ts'
 import { hostMappings, type SshDiskRunner } from './ssh-disk.ts'
 import type { DiskHealthSettings } from './settings.ts'
 import { SYSTEM_MAX_AGE } from './mac-system.ts'
@@ -192,6 +192,10 @@ type Slot = {
   sshDiskAt: number | null
   sshCgroup: CgroupReading | null
   sshCgroupAt: number | null
+  containerMemorySeen: boolean
+  containerCpuSeen: boolean
+  /** Earliest host history eligible for correction in this online cycle. */
+  containerCycleAt: number
   sshBaseline: CgroupCpu | null
   sshChecked: boolean
   /** A diagnostic received before the first SSH sample established the memory source. */
@@ -361,13 +365,14 @@ export class FleetPoller {
   updateSettings(settings: PollerSettings): void {
     this.deps.sshRunner?.clearRejectedHosts()
     const previousOverrides = this.overrides
+    const sshEnabled = this.settings.sshDisk
     this.overrides = hostMappings(settings.sshHostMap)
     this.settings = settings
     const now = this.deps.now()
     const ceiling = now + this.intervalMs(now)
     for (const slot of this.slots.values()) {
       const mappingChanged = this.sshAlias(slot, this.sshTargets, previousOverrides)?.alias !== this.sshAlias(slot)?.alias
-      if (mappingChanged || !settings.sshDisk) this.invalidateSsh(slot, true)
+      if (mappingChanged || (sshEnabled && !settings.sshDisk)) this.invalidateSsh(slot, mappingChanged)
       if (slot.failures === 0) {
         slot.due.diag = Math.min(slot.due.diag, ceiling)
         slot.due.beacon = Math.min(slot.due.beacon, ceiling)
@@ -510,10 +515,22 @@ export class FleetPoller {
     slot.sshChecked = false
     slot.sshDisk = null
     slot.sshDiskAt = null
+    slot.sshDue = 0
+    slot.sshFailures = 0
     if (reset) {
-      slot.sshDue = 0
-      slot.sshFailures = 0
+      slot.containerMemorySeen = false
+      slot.containerCpuSeen = false
+      slot.containerCycleAt = this.deps.now()
     }
+  }
+
+  private confirmContainer(slot: Slot, memory: boolean, cpu: boolean): void {
+    const newMemory = memory && !slot.containerMemorySeen
+    const newCpu = cpu && !slot.containerCpuSeen
+    if (!newMemory && !newCpu) return
+    slot.containerMemorySeen ||= memory
+    slot.containerCpuSeen ||= cpu
+    if (slot.history.clearHostReadings(slot.containerCycleAt, newMemory, newCpu)) this.historyRev++
   }
 
   private sshAlias(slot: Slot, targets = this.sshTargets, overrides = this.overrides) {
@@ -561,7 +578,8 @@ export class FleetPoller {
         return
       }
       const { disk, cgroup } = metrics
-      const cpu = cgroup?.cpu ?? null
+      const cpu = cgroup?.cpu ? boundCgroupCpu(cgroup.cpu, slot.diag?.host.cores) : null
+      this.confirmContainer(slot, !!cgroup?.memory, !!cpu)
       const percent = cpu ? cgroupCpuPercent(slot.sshBaseline, cpu) : null
       const needsBaseline = cpu && cpu.usageNs !== null && cpu.uptimeNs !== null && percent === null
       slot.sshBaseline = cpu
@@ -781,8 +799,11 @@ export class FleetPoller {
         const previous = this.sshTargets
         this.sshTargets = targets
         for (const slot of this.slots.values()) {
-          if (this.sshAlias(slot, previous)?.alias !== this.sshAlias(slot)?.alias) {
-            this.invalidateSsh(slot, true)
+          const previousAlias = this.sshAlias(slot, previous)?.alias
+          if (previousAlias !== this.sshAlias(slot)?.alias) {
+            // First resolving an alias still describes the same environment whose diagnostics
+            // may already be in history. Replacing an established alias starts a new cycle.
+            this.invalidateSsh(slot, previousAlias !== undefined)
             this.remerge(slot, false)
             this.changed()
           }
@@ -1068,6 +1089,7 @@ export class FleetPoller {
     slot.beaconFresh = assessed.fresh
     slot.beaconAge = assessed.ageMs
     if (assessed.fresh) {
+      this.confirmContainer(slot, latest?.cgroupUsed !== undefined, latest?.quotaCores !== undefined)
       slot.quietReads = 0
     } else {
       slot.quietReads += 1
@@ -1273,6 +1295,8 @@ export class FleetPoller {
       // os.freemem() on other systems); for a beacon just missed between two reads, the
       // diagnostics reading, which is at most that old; else none. RAM in use only from a Mac's.
       const point = beaconPoint(r, offset, now - t <= FULL_TIER_DIAG_MIN_MS ? diagMemory : null, this.settings.diskHealth)
+      if (slot.containerMemorySeen && r.cgroupUsed == null) point.mem = null
+      if (slot.containerCpuSeen && r.quotaCores == null) point.cpu = null
       if (this.settings.showDisk === false) delete point.du
       if (slot.history.insertMissing(point, now, BEACON_POINT_SPACING_MS) && t < now - POSTED_WINDOW_MS) {
         rewritten = true
@@ -1356,6 +1380,7 @@ export class FleetPoller {
       sshTargetId: null, sshTargetGeneration: null, platform: null,
       sshBusy: false, sshDue: 0, sshFailures: 0, sshDisk: null, sshDiskAt: null,
       sshCgroup: null, sshCgroupAt: null, sshBaseline: null, sshChecked: false, pendingDiag: false,
+      containerMemorySeen: false, containerCpuSeen: false, containerCycleAt: now,
       sshEpoch: 0, lastSpace: null,
       busy: false,
       callStartedAt: null,
@@ -1454,6 +1479,8 @@ export class FleetPoller {
       lost: slot.lost,
       sshDisk: slot.sshDisk,
       sshCgroup: slot.sshCgroup,
+      containerMemorySeen: slot.containerMemorySeen,
+      containerCpuSeen: slot.containerCpuSeen,
       showDisk: this.settings.showDisk,
       diskHealth: this.settings.diskHealth,
       health: this.settings.health,

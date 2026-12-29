@@ -320,3 +320,19 @@ test('a fresh cgroup beats diagnostics and host beacon values independently for 
     assert.deepEqual([state.host.cores, state.cpu.percent, state.memory?.used, state.health.memory], [0.5, null, 50, 'ok'])
   }
 })
+
+
+test('unavailable container readings survive a beacon round trip and exclude host fallbacks independently', () => {
+  const sample = localSample({ platform: 'linux', cgroupUsed: null, quotaCores: null, cores: 0, cpu: null, memory: { total: 0, free: 0 } })
+  const latest = beaconOf(sample)
+  assert.deepEqual([latest.cgroupUsed, latest.quotaCores], [null, null])
+  const beacon = { latest, fresh: true, ageMs: 0, pluginKey: 'fleet', remotePlugin: 'running' as const }
+  for (const state of [mergeMachine(base({ diag, beacon })), mergeMachine(base({ kind: 'local', local: sample, diag }))]) {
+    assert.deepEqual([state.memory, state.host.cores, state.cpu.percent, historyPointOf(state, 1)], [null, null, null, null])
+  }
+  const hostBeacon = { ...beacon, latest: beaconOf({ platform: 'linux' }) }
+  const memoryOnly = mergeMachine(base({ diag, beacon: hostBeacon, containerMemorySeen: true }))
+  const cpuOnly = mergeMachine(base({ diag, beacon: hostBeacon, containerCpuSeen: true }))
+  assert.deepEqual([memoryOnly.memory, memoryOnly.cpu.source], [null, 'beacon'])
+  assert.deepEqual([cpuOnly.memory?.source, cpuOnly.cpu.percent, cpuOnly.host.cores], ['orca', null, null])
+})
