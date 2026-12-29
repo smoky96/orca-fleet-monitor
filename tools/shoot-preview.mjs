@@ -69,6 +69,8 @@ try {
     const file = path.join(out, shot.file)
     await run(chrome, [
       '--headless=new',
+      '--use-mock-keychain',
+      '--password-store=basic',
       '--disable-gpu',
       '--hide-scrollbars',
       '--no-first-run',

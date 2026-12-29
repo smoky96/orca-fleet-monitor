@@ -73,6 +73,8 @@ async function launchBrowser(chrome, profile) {
     chrome,
     [
       '--headless=new',
+      '--use-mock-keychain',
+      '--password-store=basic',
       '--disable-gpu',
       '--hide-scrollbars',
       '--no-first-run',

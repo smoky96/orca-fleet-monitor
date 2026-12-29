@@ -18,6 +18,7 @@ test('overview, detail and high peak label layouts in Chrome', { skip: !chrome &
   try {
     const { stdout } = await promisify(execFile)(chrome, [
       '--headless=new', '--disable-gpu', '--disable-background-networking', '--no-first-run',
+      '--use-mock-keychain', '--password-store=basic',
       '--force-prefers-reduced-motion', '--user-data-dir=' + profile, '--virtual-time-budget=20000',
       '--dump-dom', url + '/test/fixtures/density-layout.html'
     ], { timeout: 60000 })
