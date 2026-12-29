@@ -4,6 +4,7 @@ import {
   boundedNumber,
   clipText,
   COUNT_LIMITS,
+  MAX_CORES,
   firstEntries,
   isEnvironmentId,
   isPluginKey,
@@ -72,7 +73,6 @@ const text = (value: unknown, fallback = '', max: number = TEXT_LIMITS.name): st
 /** Bytes, percentages of one core and load averages beyond these are nonsense, not readings. */
 const MAX_BYTES = 2 ** 52
 const MAX_CORE_PERCENT = 1_000_000
-const MAX_CORES = 4_096
 const MAX_LOAD = 1_000_000
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}

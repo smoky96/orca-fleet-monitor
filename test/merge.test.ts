@@ -302,3 +302,37 @@ describe('1.1 fixes', () => {
   })
 })
 
+test('a fresh cgroup beats diagnostics and host beacon values independently for memory and CPU', () => {
+  const memory = { total: 800, used: 40, available: 760, percent: 5 }
+  const latest = beaconOf({ platform: 'linux' })
+  const beacon = { latest, fresh: true, ageMs: 0, pluginKey: 'fleet', remotePlugin: 'running' as const }
+  const input = base({ diag: { ...diag, host: { ...diag.host, memoryPercent: 99 } }, beacon })
+  const first = mergeMachine({ ...input, sshCgroup: { memory, cpu: { cores: 0.75, percent: null } } })
+  assert.deepEqual([first.memory?.total, first.health.memory, first.host.cores, first.cpu],
+    [800, 'ok', 0.75, { percent: null, source: 'sampler', perCore: null, groups: null }])
+  assert.deepEqual(historyPointOf(first, 1), { t: 1, cpu: null, mem: 5 })
+  const busy = mergeMachine({ ...input, sshCgroup: { memory: null, cpu: { cores: 24, percent: 100 } } })
+  assert.deepEqual([busy.health.cpu, busy.health.memory, busy.memory?.source], ['critical', 'critical', 'orca'])
+  const sample = localSample({ platform: 'linux', cores: 0.5, quotaCores: 0.5, cgroupUsed: 50, memory: { total: 1000, free: 950 }, cpu: null })
+  const fromBeacon = mergeMachine({ ...input, beacon: { ...beacon, latest: beaconOf(sample) } })
+  const local = mergeMachine({ ...input, kind: 'local', local: sample, beacon: null })
+  for (const state of [local, fromBeacon]) {
+    assert.deepEqual([state.host.cores, state.cpu.percent, state.memory?.used, state.health.memory], [0.5, null, 50, 'ok'])
+  }
+})
+
+
+test('unavailable container readings survive a beacon round trip and exclude host fallbacks independently', () => {
+  const sample = localSample({ platform: 'linux', cgroupUsed: null, quotaCores: null, cores: 0, cpu: null, memory: { total: 0, free: 0 } })
+  const latest = beaconOf(sample)
+  assert.deepEqual([latest.cgroupUsed, latest.quotaCores], [null, null])
+  const beacon = { latest, fresh: true, ageMs: 0, pluginKey: 'fleet', remotePlugin: 'running' as const }
+  for (const state of [mergeMachine(base({ diag, beacon })), mergeMachine(base({ kind: 'local', local: sample, diag }))]) {
+    assert.deepEqual([state.memory, state.host.cores, state.cpu.percent, historyPointOf(state, 1)], [null, null, null, null])
+  }
+  const hostBeacon = { ...beacon, latest: beaconOf({ platform: 'linux' }) }
+  const memoryOnly = mergeMachine(base({ diag, beacon: hostBeacon, containerMemorySeen: true }))
+  const cpuOnly = mergeMachine(base({ diag, beacon: hostBeacon, containerCpuSeen: true }))
+  assert.deepEqual([memoryOnly.memory, memoryOnly.cpu.source], [null, 'beacon'])
+  assert.deepEqual([cpuOnly.memory?.source, cpuOnly.cpu.percent, cpuOnly.host.cores], ['orca', null, null])
+})

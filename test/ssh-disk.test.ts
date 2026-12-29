@@ -1,8 +1,10 @@
 import { assert, describe, test } from 'orca/testing'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
-import { createSshDiskRunner, exactConfigHost, parseRemoteLinuxDisk, REMOTE_DISK_COMMAND, hostMappings } from '../src/ssh-disk.ts'
+import { CGROUP_AWK, CGROUP_LIMIT, cgroupCpuPercent, parseCgroup } from '../src/linux-cgroup.ts'
+import { createSshDiskRunner, exactConfigHost, parseRemoteLinuxDisk, parseRemoteMetrics, REMOTE_DISK_COMMAND, REMOTE_METRICS_COMMAND, hostMappings } from '../src/ssh-disk.ts'
 import { parseSshTargets, parseEnvironments, parseEnvelope } from '../src/parse.ts'
 import { DEFAULT_DISK_HEALTH } from '../src/health.ts'
 import { envelope, okResult, timeoutResult } from './helpers.ts'
@@ -291,5 +293,128 @@ describe('read-only Linux disk collector', () => {
     assert.equal(checks, 257)
     assert.ok(await read(0))
     assert.equal(checks, 258)
+  })
+})
+
+describe('Linux cgroup probe', () => {
+  // Run the actual POSIX probe against temporary proc and controller trees on Unix.
+  // The Windows SSH client runs the same command remotely; its wire parser is tested below.
+  if (process.platform !== 'win32') test('v1 scoped mounts, inherited limits, separate accounting and nested v2 ancestors', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'fleet-cgroup-'))
+    const put = async (name: string, value: string) => {
+      const file = path.join(root, name)
+      await mkdir(path.dirname(file), { recursive: true })
+      await writeFile(file, value + '\n')
+      return file
+    }
+    const mount = (place: string, scope: string, type: string, flags: string) =>
+      ['1 0 0:1', scope, path.join(root, place).replaceAll(' ', '\\040'), 'rw -', type, 'none', flags].join(' ')
+    const probe = async (members: string[], mounts: string[]) => {
+      const files = await Promise.all([put('cgroup', members.join('\n')), put('mountinfo', mounts.join('\n')),
+        put('meminfo', 'MemTotal: 2048 kB'), put('uptime', '100.01 42.00'), put('stat', 'cpu 0 0\ncpu0 0 0\ncpu1 0 0')])
+      return parseCgroup(execFileSync('awk', [CGROUP_AWK, ...files], { encoding: 'utf8', timeout: 2000 }))
+    }
+    try {
+      const cpu = { cores: 1.5, usageNs: 9223372036854771000n, uptimeNs: 100010000000n }
+      const memory = { total: 800, used: 200, available: 600, percent: 25 }
+      const scope = '/kubepods.slice/container.scope'
+      const members = ['4:memory:' + scope, '3:cpu,cpuacct:' + scope]
+      const mounts = [mount('mem', scope, 'cgroup', 'rw,memory'), mount('cpu', scope, 'cgroup', 'rw,cpu,cpuacct')]
+      await put('mem/memory.limit_in_bytes', '1000')
+      await put('mem/memory.usage_in_bytes', '350')
+      await put('mem/memory.stat', 'total_inactive_file 150\ninactive_file 100\nhierarchical_memory_limit 800')
+      await put('cpu/cpu.cfs_quota_us', '150000')
+      await put('cpu/cpu.cfs_period_us', '100000')
+      await put('cpu/cpuacct.usage', String(cpu.usageNs))
+      assert.deepEqual(await probe(members, mounts), { memory, cpu })
+      await put('mem/memory.stat', 'inactive_file 50')
+      assert.equal((await probe(members, mounts))?.memory?.used, 300)
+      await put('mem/memory.stat', 'rss 350')
+      assert.equal((await probe(members, mounts))?.memory, null)
+      const nested = ['3:cpu:/parent/leaf', '4:cpuacct:/account']
+      await put('cpu/leaf/cpu.cfs_quota_us', '-1')
+      await put('cpu/leaf/cpu.cfs_period_us', '100000')
+      await put('acct/account/cpuacct.usage', String(cpu.usageNs))
+      assert.deepEqual((await probe(nested, [mount('cpu', '/parent', 'cgroup', 'rw,cpu'), mount('acct', '/', 'cgroup', 'rw,cpuacct')]))?.cpu, cpu)
+      await put('v2 tree/parent/leaf/memory.current', '350')
+      await put('v2 tree/parent/leaf/memory.stat', 'inactive_file 150')
+      await put('v2 tree/parent/leaf/memory.max', 'max')
+      await put('v2 tree/parent/memory.max', '800')
+      await put('v2 tree/memory.max', '1000')
+      await put('v2 tree/parent/leaf/cpu.max', 'max 100000')
+      await put('v2 tree/parent/cpu.max', '200000 100000')
+      await put('v2 tree/cpu.max', '15000 10000')
+      await put('v2 tree/parent/leaf/cpu.stat', 'usage_usec 123456')
+      const v2Mount = mount('v2 tree', '/', 'cgroup2', 'rw')
+      assert.deepEqual(await probe(['0::/parent/leaf'], [v2Mount]), { memory, cpu: { ...cpu, usageNs: 123456000n } })
+      const hybrid = [...members, '0::/parent/leaf']
+      const unified = { memory, cpu: { ...cpu, usageNs: 123456000n } }
+      assert.deepEqual(await probe(hybrid, [v2Mount]), unified, 'v1 membership without a v1 mount')
+      assert.deepEqual(await probe(hybrid, [mount('missing', scope, 'cgroup', 'rw,memory,cpu,cpuacct'), v2Mount]), unified)
+      // v1 has no inactive_file now. Only CPU can still use v1, including its own cpuacct counter.
+      assert.deepEqual(await probe(hybrid, [...mounts, v2Mount]), { memory, cpu })
+      await put('mem/memory.stat', 'inactive_file 50')
+      await put('cpu/cpu.cfs_quota_us', '-1')
+      assert.deepEqual(await probe(hybrid, [...mounts, v2Mount]), {
+        memory: { total: 1000, used: 300, available: 700, percent: 30 }, cpu: unified.cpu
+      })
+      await put('v2 tree/cpu.max', '350000 100000')
+      await put('v2 tree/parent/cpu.max', 'max 100000')
+      assert.equal((await probe(hybrid, [v2Mount]))?.cpu?.cores, 2, 'only two host CPUs are online')
+      assert.equal(await probe(['0::/../parent'], [v2Mount]), null)
+      await put('mem/memory.limit_in_bytes', '9223372036854771712')
+      await put('mem/memory.stat', 'inactive_file 0')
+      await put('cpu/cpu.cfs_quota_us', '-1')
+      await put('cpu/cpuset.cpus', '0-7')
+      assert.equal(await probe(members, mounts), null)
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+
+  test('memory must have its own finite limit, usage and inactive file; working set clamps only at zero', () => {
+    const body = 'hostKiB 1\nusage 100\ninactive_file 10\n'
+    for (const value of ['0', '-1', '1024', '2048', String(2 ** 50), '9223372036854771712', 'max'])
+      assert.equal(parseCgroup(body + 'limit ' + value), null)
+    assert.equal(parseCgroup('limit 100\nusage 50'), null)
+    assert.equal(parseCgroup('limit 100\ninactive_file 50'), null)
+    assert.deepEqual(parseCgroup(body + 'limit 50')?.memory, { total: 50, used: 90, available: 0, percent: 100 })
+    assert.deepEqual(parseCgroup(body + 'limit 50\ntotal_inactive_file 110')?.memory, { total: 50, used: 0, available: 50, percent: 0 })
+  })
+  test('CPU uses exact counter differences and resets after rollback or a quota change', () => {
+    const cpu = { cores: 0.5, usageNs: 9007199254740993000n, uptimeNs: 100000000000n }
+    const after = { ...cpu, usageNs: cpu.usageNs + 250000000n, uptimeNs: cpu.uptimeNs + 2000000000n }
+    assert.equal(cgroupCpuPercent(null, cpu), null)
+    assert.equal(cgroupCpuPercent(cpu, after), 25)
+    assert.equal(cgroupCpuPercent(after, { ...after, uptimeNs: after.uptimeNs + 1n, usageNs: 1n }), null)
+    assert.equal(cgroupCpuPercent(cpu, { ...after, uptimeNs: cpu.uptimeNs }), null)
+    assert.equal(cgroupCpuPercent(cpu, { ...after, cores: 1 }), null)
+    assert.equal(cgroupCpuPercent(cpu, { ...after, uptimeNs: cpu.uptimeNs + 1n }), 100)
+    assert.equal(cgroupCpuPercent(cpu, { ...after, usageNs: null }), null)
+  })
+  test('combined runner shares validated SSH options and returns bounded independent readings', async () => {
+    const disk = listing([root, workspace])
+    const raw = 'quota 2400000\nperiod 100000\nusage_ns 123\nuptime 1.02\n'
+    const marker = '__FLEET_CGROUP__\n'
+    let answer = okResult(disk + '\n' + marker + raw)
+    const calls: string[][] = []
+    const runner = createSshDiskRunner({ run: async args => {
+      calls.push([...args])
+      return args[0] === '-G' ? okResult('hostname configured.internal') : answer
+    }, stop() {}, running: () => 0 })
+    const read = () => runner.readMetrics('box', 1, false, DEFAULT_DISK_HEALTH, () => true)
+    const metrics = await read()
+    assert.deepEqual(metrics?.disk, parseRemoteLinuxDisk(disk))
+    assert.deepEqual(metrics?.cgroup?.cpu, { cores: 24, usageNs: 123n, uptimeNs: 1020000000n })
+    assert.equal(calls.length, 2)
+    await runner.read('box', 1, false, DEFAULT_DISK_HEALTH, () => true)
+    assert.deepEqual(calls[1], [...calls[2]!.slice(0, -1), REMOTE_METRICS_COMMAND])
+    assert.deepEqual(parseRemoteMetrics(marker + raw), { disk: null, cgroup: metrics?.cgroup })
+    assert.deepEqual(parseRemoteMetrics(disk + '\n' + marker + 'x'.repeat(CGROUP_LIMIT + 1)), { disk: metrics?.disk, cgroup: null })
+    assert.equal(parseRemoteMetrics('x'.repeat(128 * 1024 + CGROUP_LIMIT + 1)), null)
+    assert.equal(parseRemoteMetrics(''), null)
+    answer = { ...answer, truncated: true }
+    assert.equal(await read(), null)
+    answer = timeoutResult()
+    assert.equal(await read(), null)
+    runner.stop()
   })
 })

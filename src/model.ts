@@ -178,6 +178,10 @@ export type LocalSample = {
   release: string
   cpuModel: string
   cores: number
+  /** Linux working-set bytes. Null while a previously observed cgroup reading is unavailable. */
+  cgroupUsed?: number | null
+  /** CFS quota in cores. Null while its reading is unavailable, absent on an unconstrained host. */
+  quotaCores?: number | null
   uptimeSec: number
   /** Percent busy since the previous reading, 0..100; null on the first reading. On Windows this is
    *  CPU time over elapsed time, the figure Task Manager shows on Windows 11 since 2025. */
@@ -206,6 +210,10 @@ export type BeaconRecord = {
   release: string
   cpuModel: string
   cores: number
+  /** Linux working-set bytes. Null while a previously observed cgroup reading is unavailable. */
+  cgroupUsed?: number | null
+  /** CFS quota in cores. Null while its reading is unavailable, absent on an unconstrained host. */
+  quotaCores?: number | null
   uptimeSec: number
   cpu: number | null
   perCore: number[] | null

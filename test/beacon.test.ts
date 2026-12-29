@@ -413,3 +413,16 @@ describe('a reading carried over a failed read (1.1.0, this round)', () => {
   })
 })
 
+test('v1 beacon carries exact cgroup quotas and working sets while the released reader still decodes n', () => {
+  for (const quota of [0.25, 1.5, 24]) {
+    const sample = localSample({ platform: 'linux', cores: quota, quotaCores: quota, cgroupUsed: 1200, memory: { total: 1000, free: 0 }, cpu: null })
+    const line = encodeBeacon(sample, meta)!
+    assert.ok(line.length <= BEACON_MAX_CHARS)
+    const current = decodeBeacon(line)!
+    const old = released.decodeBeacon(line)!
+    assert.deepEqual([current.cores, current.cgroupUsed, current.cpu], [quota, 1200, null])
+    assert.deepEqual([old.cores, old.memTotal, old.cpu], [Math.max(1, Math.round(quota)), 1000, null])
+  }
+  const host = localSample({ platform: 'linux' })
+  assert.equal(encodeBeacon(host, meta), released.encodeBeacon(host, meta))
+})
